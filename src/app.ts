@@ -2,7 +2,7 @@
 
 import type { Scene } from '@holtjs/stage';
 import { Document, FileTree, ProjectFiles, fold, isDirectory, matchScore, parentOf, searchFile, stampOf, type Hit, type TreeNode } from './files.ts';
-import { ICON_CHEVRON, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
+import { ICON_CHEVRON, ICON_CLOSE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
@@ -30,6 +30,7 @@ export const POINTER_UP = 2;
 export const POINTER_LEAVE = 3;
 
 export const MOD_SHIFT = 1;
+export const MOD_CTRL = 2;
 export const MOD_CMD = 8;
 
 export const CMD_ZOOM_IN = 1;
@@ -46,12 +47,16 @@ export const CMD_BACK = 14;
 export const CMD_FORWARD = 15;
 export const CMD_GO_TO_FILE = 16;
 export const CMD_SEARCH = 17;
+export const CMD_NEXT_TAB = 18;
+export const CMD_PREVIOUS_TAB = 19;
+export const CMD_GO_TO_LINE = 20;
 
 const C = {
   side: 0x161b22,
   sideHeader: 0x8b949e,
   code: 0x0d1117,
   bar: 0x11161d,
+  strip: 0x090c10,
   line: 0x21262d,
   text: 0xc9d1d9,
   dim: 0x8b949e,
@@ -87,6 +92,20 @@ interface Pos { line: number; col: number }
 
 interface Box { x: number; y: number; w: number; h: number }
 
+/**
+ * One open file. The tab that is shown has its scroll position and selection in the App; the others keep theirs here.
+ * A tab that is not kept shows whatever file is looked at next; a kept one stays until it is closed.
+ */
+interface Tab {
+  doc: Document;
+  scrollX: number;
+  scrollY: number;
+  selA: Pos | null;
+  selB: Pos | null;
+  pictureZoom: number;
+  kept: boolean;
+}
+
 /** A key press as an edit of a line of text: the new text, or null when the key is not one that types. */
 function typed(text: string, key: string): string | null {
   if (key === 'Backspace') {
@@ -120,6 +139,17 @@ export class App {
 
   private readonly tree = new FileTree();
   private doc: Document | null = null;
+  private tabs: Tab[] = [];
+  private tabAt = -1;
+  private tabScroll = 0;
+  /** The shown tab changed: bring it into the visible part of the strip. */
+  private tabReveal = false;
+  private hoverTab = -1;
+  private hoverClose = false;
+  /** A line picked out by going to it; -1 for none. */
+  private markLine = -1;
+  /** Where the view was when the go-to-line field opened, to return to on Escape. */
+  private lineFrom = 0;
   private sideW = 0;
   private sideVisible = true;
   private treeScroll = 0;
@@ -136,8 +166,8 @@ export class App {
   private pick = -1;
   private hoverHead = false;
 
-  /** The panel for going to a file by name ('files') or searching every file ('search'). */
-  private palette: null | 'files' | 'search' = null;
+  /** The panel for going to a file by name ('files'), searching every file ('search') or going to a line ('line'). */
+  private palette: null | 'files' | 'search' | 'line' = null;
   private query = '';
   private hits: Hit[] = [];
   private hitPick = 0;
@@ -168,6 +198,7 @@ export class App {
   // Layout, recomputed in layout()
   private rowH = 0;
   private headH = 0;
+  private tabH = 0;
   private barH = 0;
   private lineH = 0;
   private cell = 1;
@@ -235,7 +266,7 @@ export class App {
       this.index = null;
       this.host.opened(clean);
       this.recents = this.host.recent();
-      this.doc = null;
+      this.dropTabs();
       this.treeScroll = 0;
       this.treeCursor = -1;
       this.selA = this.selB = null;
@@ -253,6 +284,7 @@ export class App {
     const folder = parentOf(clean);
     if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) {
       this.tree.open(folder);
+      this.dropTabs();
       this.treeScroll = 0;
       this.history = [];
       this.historyAt = -1;
@@ -260,7 +292,7 @@ export class App {
       this.host.opened(folder);
       this.recents = this.host.recent();
     }
-    this.openFile(clean);
+    this.openFile(clean, 0, true);
     const row = this.tree.reveal(clean);
     if (row >= 0) {
       this.treeCursor = row;
@@ -268,8 +300,11 @@ export class App {
     }
   }
 
-  /** Show a file. `visit` says how it enters the history: 0 as a new entry, 1 as a soft one, 2 not at all. */
-  private openFile(path: string, visit = 0): void {
+  /**
+   * Show a file: in its own tab when it has one, else in the tab that is not kept, else in a new tab.
+   * `visit` says how it enters the history: 0 as a new entry, 1 as a soft one, 2 not at all. `keep` makes its tab stay.
+   */
+  private openFile(path: string, visit = 0, keep = false): void {
     const now = this.history[this.historyAt];
     if (now && this.doc && visit !== 2) now.scrollY = this.scrollY;
     if (visit === 0 && now && now.path === path) now.soft = false;
@@ -282,14 +317,118 @@ export class App {
         this.historyAt = this.history.length - 1;
       }
     }
-    this.doc = Document.open(path, (p) => this.host.readImage(p));
-    this.pictureZoom = 1;
-    this.scrollX = 0;
-    this.scrollY = 0;
-    this.selA = this.selB = null;
+    this.stash();
+    let at = this.tabs.findIndex((t) => t.doc.path === path);
+    if (at >= 0) {
+      if (keep) this.tabs[at].kept = true;
+    } else {
+      const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, kept: keep };
+      at = this.tabs.findIndex((t) => !t.kept);
+      if (at >= 0) this.tabs[at] = tab;
+      else {
+        at = this.tabAt + 1;
+        this.tabs.splice(at, 0, tab);
+      }
+    }
+    this.show(at);
+  }
+
+  private read(path: string): Document {
+    return Document.open(path, (p) => this.host.readImage(p));
+  }
+
+  /** Put the shown tab's view away with it. */
+  private stash(): void {
+    const t = this.tabs[this.tabAt];
+    if (!t) return;
+    t.scrollX = this.scrollX;
+    t.scrollY = this.scrollY;
+    t.selA = this.selA;
+    t.selB = this.selB;
+    t.pictureZoom = this.pictureZoom;
+  }
+
+  /** Bring a tab to the front, as it was left; its file is read again when it changed meanwhile. */
+  private show(at: number): void {
+    const t = this.tabs[at];
+    this.tabAt = at;
+    const stamp = stampOf(t.doc.path);
+    if (stamp !== '' && stamp !== t.doc.stamp) {
+      t.doc = this.read(t.doc.path);
+      t.selA = t.selB = null;
+    }
+    this.doc = t.doc;
+    this.scrollX = t.scrollX;
+    this.scrollY = t.scrollY;
+    this.selA = t.selA;
+    this.selB = t.selB;
+    this.pictureZoom = t.pictureZoom;
+    this.markLine = -1;
+    this.drag = null;
+    this.tabReveal = true;
     this.updateTitle();
     if (!this.doc.isText) this.closeFind();
     else this.search(false);
+    this.layout();
+  }
+
+  private dropTabs(): void {
+    this.tabs = [];
+    this.tabAt = -1;
+    this.tabScroll = 0;
+    this.hoverTab = -1;
+    this.doc = null;
+    this.markLine = -1;
+  }
+
+  /** The tab to the right (1) or left (-1) of the shown one, around the ends. */
+  private stepTab(dir: number): void {
+    const n = this.tabs.length;
+    if (n < 2) return;
+    this.switchTab((this.tabAt + dir + n) % n);
+  }
+
+  private switchTab(at: number): void {
+    const t = this.tabs[at];
+    if (!t || at === this.tabAt) return;
+    this.openFile(t.doc.path);
+    this.showInTree(t.doc.path);
+    if (this.focus === 'tree') this.focus = 'code';
+  }
+
+  /**
+   * Close a tab (the shown one unless told otherwise); the one that takes its place is shown.
+   * False when there was nothing to close.
+   */
+  closeTab(at = this.tabAt): boolean {
+    if (this.palette || this.switcher) {
+      this.closePalette();
+      this.closeSwitcher();
+      return true;
+    }
+    if (at < 0 || at >= this.tabs.length) return false;
+    const shown = at === this.tabAt;
+    if (shown) this.stash();
+    this.tabs.splice(at, 1);
+    if (!shown) {
+      if (at < this.tabAt) this.tabAt--;
+      return true;
+    }
+    this.tabAt = -1;
+    const next = this.tabs[Math.min(at, this.tabs.length - 1)];
+    if (next) {
+      this.openFile(next.doc.path);
+      this.showInTree(next.doc.path);
+    } else {
+      this.doc = null;
+      this.selA = this.selB = null;
+      this.markLine = -1;
+      this.drag = null;
+      this.closeFind();
+      this.focus = 'tree';
+      this.updateTitle();
+    }
+    return true;
   }
 
   private showInTree(path: string): void {
@@ -333,8 +472,10 @@ export class App {
     if (stamp === '' || stamp === doc.stamp) return listed;   // a file that is gone stays as it was read
     const x = this.scrollX, y = this.scrollY;
     const was = this.matches[this.matchIndex];
-    this.doc = Document.open(doc.path, (p) => this.host.readImage(p));
+    this.doc = this.read(doc.path);
+    if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
+    this.markLine = -1;
     if (this.drag === 'select') this.drag = null;
     if (!this.doc.isText) this.closeFind();
     this.search(false);
@@ -410,7 +551,7 @@ export class App {
   private findField(): { x: number; y: number; w: number; h: number } {
     const w = Math.min(this.px(280), Math.max(this.px(120), this.w - this.codeX - this.px(32)));
     const h = this.px(26);
-    return { x: this.w - w - this.px(10), y: Math.round((this.barH - h) / 2), w, h };
+    return { x: this.w - w - this.px(10), y: this.tabH + Math.round((this.barH - h) / 2), w, h };
   }
 
   private updateTitle(): void {
@@ -432,7 +573,8 @@ export class App {
   private layout(): void {
     this.rowH = this.px(26);
     this.headH = this.px(38);
-    this.barH = this.px(38);
+    this.tabH = this.px(36);
+    this.barH = this.px(34);
     this.scrollbar = this.px(12);
     const f = this.atlas.fonts[FONT_CODE];
     this.cell = f.cell;
@@ -441,7 +583,7 @@ export class App {
     const max = Math.max(min, this.w - this.px(240));
     this.sideW = Math.max(min, Math.min(max, this.sideW));
     this.codeX = this.tree.root && this.sideVisible ? this.sideW : 0;
-    this.codeTop = this.doc ? this.barH : 0;
+    this.codeTop = this.doc ? this.tabH + this.barH : 0;
     const digits = Math.max(3, String(this.doc ? this.doc.lines.length : 0).length);
     this.gutterW = this.doc && this.doc.picture ? 0 : digits * this.cell + this.px(30);
     this.clampScroll();
@@ -670,19 +812,30 @@ export class App {
   private rehover(): void {
     // The pointer did not hover anything while the panel was open.
     this.hoverRow = this.rowAt(this.mx, this.my);
+    this.hoverTabAt(this.mx, this.my);
     this.hoverHead = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.headBox(), this.mx, this.my);
     this.host.setCursor(this.overDivider(this.mx) ? 2 : this.hoverHead ? 1 : this.inCode(this.mx, this.my) ? 3 : 0);
   }
 
   // ---- going to a file by name, searching the project --------------------------------------------------------------
 
-  private openPalette(mode: 'files' | 'search'): void {
+  private openPalette(mode: 'files' | 'search' | 'line'): void {
     const root = this.tree.root;
     if (!root) return;
+    if (mode === 'line') {
+      if (!this.doc || !this.doc.isText) return;
+      this.closeSwitcher();
+      this.palette = mode;
+      this.index = null;
+      this.query = '';
+      this.lineFrom = this.scrollY;
+      this.requery();
+      return;
+    }
     this.closeSwitcher();
     const picked = mode === 'search' ? this.selectedText() : '';
     if (picked && !picked.includes('\n')) this.query = picked;
-    else if (!this.palette) this.query = '';   // changing from one kind to the other keeps what was typed
+    else if (!this.palette || this.palette === 'line') this.query = '';   // changing between these two keeps what was typed
     this.palette = mode;
     this.index = new ProjectFiles(root.path);   // listed again every time: files come and go
     this.requery();
@@ -701,8 +854,13 @@ export class App {
   private rank(): void {
     const root = this.tree.root;
     if (!root || !this.index) return;
-    const q = this.query.toLowerCase();
+    const asked = this.asked();
+    const q = asked.name.toLowerCase();
     const file = (path: string): Hit => ({ path, line: -1, col: 0, text: '', at: 0 });
+    if (q.length === 0 && asked.line > 0) {
+      this.hits = [];   // ":120" alone means line 120 of the file that is shown
+      return;
+    }
     if (q.length === 0) {
       const seen = new Set<string>([this.doc ? this.doc.path : '']);
       const out: Hit[] = [];
@@ -731,6 +889,31 @@ export class App {
     this.keepHitInView();
   }
 
+  /** What the go-to-file field asks for: a name, and after a colon a line number (0 for none). */
+  private asked(): { name: string; line: number } {
+    const q = this.query;
+    const colon = q.lastIndexOf(':');
+    if (this.palette !== 'files' || colon < 0) return { name: q, line: 0 };
+    const tail = q.slice(colon + 1);
+    for (let i = 0; i < tail.length; i++) {
+      const c = tail.charCodeAt(i);
+      if (c < 48 || c > 57) return { name: q, line: 0 };
+    }
+    return { name: q.slice(0, colon), line: tail.length > 0 ? Math.min(Number(tail), 1e9) : 0 };
+  }
+
+  /** Bring a line (counted from 1) into view and pick it out. */
+  private showLine(n: number): void {
+    const doc = this.doc;
+    if (!doc || !doc.isText) return;
+    const line = Math.max(0, Math.min(doc.lines.length - 1, Math.floor(n) - 1));
+    this.markLine = line;
+    this.layout();
+    this.scrollX = 0;
+    this.scrollY = line * this.lineH - Math.round(this.codeViewH() / 3);
+    this.clampScroll();
+  }
+
   private searching(): boolean {
     return this.palette === 'search' && !!this.index && this.query.length >= 2 && this.hits.length < HITS_MAX
       && !(this.index.done && this.scanned >= this.index.files.length);
@@ -744,7 +927,7 @@ export class App {
     if (!index.done) {
       index.step(deadline);
       // The list fills in while the project is being listed, a few times a second and once at the end.
-      if (this.palette === 'files' && this.query.length > 0 && (index.done || Date.now() - this.rankedAt > 150)) this.rank();
+      if (this.palette === 'files' && this.asked().name.length > 0 && (index.done || Date.now() - this.rankedAt > 150)) this.rank();
     }
     const q = fold(this.query);
     while (this.searching() && this.scanned < index.files.length && Date.now() < deadline) {
@@ -756,6 +939,12 @@ export class App {
     const w = Math.min(this.px(720), this.w - this.px(48));
     const inputH = this.px(46), rowH = this.px(30), pad = this.px(6);
     const shown = Math.min(PALETTE_ROWS, this.hits.length);
+    if (this.palette === 'line') {
+      // A short field over the code, where the line it names shows up underneath.
+      const lw = Math.min(this.px(260), this.w - this.px(48));
+      const cx = this.codeX + (this.w - this.codeX) / 2;
+      return { x: Math.round(Math.max(this.px(24), cx - lw / 2)), y: this.codeTop + this.px(12), w: lw, h: inputH, inputH, rowH, pad, shown: 0 };
+    }
     return {
       x: Math.round((this.w - w) / 2), y: Math.min(this.px(90), Math.round(this.h * 0.12)),
       w, h: inputH + (shown > 0 ? shown * rowH + pad * 2 : 0), inputH, rowH, pad, shown,
@@ -781,6 +970,18 @@ export class App {
     const b = this.paletteBox();
     const search = this.palette === 'search';
     const icon = this.atlas.iconSize;
+    if (this.palette === 'line') {
+      const ty = this.uiTop(b.y, b.inputH, FONT_CODE);
+      const total = String(this.doc ? this.doc.lines.length : 0);
+      const totalW = L.measure(FONT_CODE, total) + this.px(16);
+      L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
+      L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
+      L.text(FONT_CODE, ':', b.x + this.px(16), ty, C.faint);
+      const end = L.text(FONT_CODE, this.query, b.x + this.px(30), ty, C.bright, 1, b.x + b.w - totalW - this.px(16));
+      L.rect(end + 1, b.y + this.px(13), Math.max(1, this.px(1)), b.inputH - this.px(26), C.bright);
+      L.text(FONT_CODE, total, b.x + b.w - totalW, ty, C.faint);
+      return;
+    }
     L.rect(0, 0, this.w, this.h, 0x000000, 0.3);
     L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
     L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
@@ -840,9 +1041,19 @@ export class App {
     const root = this.tree.root;
     const search = this.palette === 'search';
     const q = this.query;
-    if (!hit || !root) return;
+    const line = this.asked().line;
+    if (!root) return;
+    if (!hit) {
+      if (line > 0 && this.doc && this.doc.isText) {
+        this.closePalette();
+        this.showLine(line);
+        this.focus = 'code';
+      }
+      return;
+    }
     this.closePalette();
     this.openPath(root.path + '/' + hit.path);
+    if (line > 0) this.showLine(line);
     if (!search || !this.doc || !this.doc.isText) return;
     this.findQuery = q;
     this.findOpen = true;
@@ -911,6 +1122,99 @@ export class App {
     const bar = this.treeBar();
     if (bar) L.rect(bar.x, bar.y, bar.w, bar.h, C.hover, this.drag === 'treeBar' ? 0.45 : 0.25, bar.w / 2);
     this.drawDivider();
+  }
+
+  /** Where each tab is in the strip above the code. They narrow to fit; past that the strip scrolls. */
+  private tabBoxes(): Box[] {
+    const L = this.chrome;
+    const avail = this.w - this.codeX;
+    const most = this.px(240), least = this.px(100);
+    const fixed = this.px(12) + this.atlas.iconSize + this.px(8) + this.px(34);
+    const widths = this.tabs.map((t) => Math.min(most, fixed + Math.ceil(L.measure(FONT_UI, t.doc.name))));
+    let total = 0;
+    for (const w of widths) total += w;
+    if (total > avail && avail > 0) {
+      const k = avail / total;
+      total = 0;
+      for (let i = 0; i < widths.length; i++) {
+        widths[i] = Math.max(Math.min(least, widths[i]), Math.floor(widths[i] * k));
+        total += widths[i];
+      }
+    }
+    if (this.tabReveal) {
+      this.tabReveal = false;
+      let left = 0;
+      for (let i = 0; i < this.tabAt; i++) left += widths[i];
+      const w = widths[this.tabAt] ?? 0;
+      if (left < this.tabScroll) this.tabScroll = left;
+      else if (left + w > this.tabScroll + avail) this.tabScroll = left + w - avail;
+    }
+    this.tabScroll = Math.max(0, Math.min(this.tabScroll, total - avail));
+    const out: Box[] = [];
+    let x = this.codeX - Math.round(this.tabScroll);
+    for (const w of widths) {
+      out.push({ x, y: 0, w, h: this.tabH });
+      x += w;
+    }
+    return out;
+  }
+
+  /** The button that closes a tab, inside its box. */
+  private closeBox(b: Box): Box {
+    const side = this.px(20);
+    return { x: b.x + b.w - side - this.px(8), y: Math.round((b.h - side) / 2), w: side, h: side };
+  }
+
+  /** The tab under a point, and whether the point is on its close button. */
+  private tabHit(x: number, y: number): { index: number; close: boolean } {
+    if (!this.doc || y < 0 || y >= this.tabH || x < this.codeX) return { index: -1, close: false };
+    const boxes = this.tabBoxes();
+    for (let i = 0; i < boxes.length; i++) {
+      if (x >= boxes[i].x && x < boxes[i].x + boxes[i].w) return { index: i, close: this.inRect(this.closeBox(boxes[i]), x, y) };
+    }
+    return { index: -1, close: false };
+  }
+
+  private hoverTabAt(x: number, y: number): void {
+    const hit = this.tabHit(x, y);
+    this.hoverTab = hit.index;
+    this.hoverClose = hit.close;
+  }
+
+  private drawTabs(): void {
+    const B = this.chrome;
+    const x0 = this.codeX, H = this.tabH;
+    const icon = this.atlas.iconSize;
+    B.rect(x0, 0, this.w - x0, H, C.strip);
+    B.rect(x0, H - 1, this.w - x0, 1, C.line);
+    const boxes = this.tabBoxes();
+    const ty = this.uiTop(0, H, FONT_UI);
+    for (let i = 0; i < boxes.length; i++) {
+      const b = boxes[i];
+      if (b.x + b.w <= x0 || b.x >= this.w) continue;
+      const t = this.tabs[i];
+      const on = i === this.tabAt, hot = i === this.hoverTab && !this.drag;
+      // The strip scrolls under the tree: what is left of it is cut off there.
+      const left = Math.max(b.x, x0), right = b.x + b.w;
+      if (on) {
+        B.rect(left, 0, right - left, H, C.bar);
+        B.rect(left, 0, right - left, this.px(2), C.accent);
+      } else if (hot) B.rect(left, 0, right - left, H - 1, C.hover, 0.06);
+      if (right - 1 >= x0) B.rect(right - 1, on ? 0 : this.px(10), 1, on ? H : H - this.px(20), C.line);
+      const look = iconFor(t.doc.name, false, false);
+      const ix = b.x + this.px(12);
+      if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), look.color, on || hot ? 1 : 0.7);
+      const c = this.closeBox(b);
+      const closing = on || hot;
+      // A tab that is not kept has its name set back, as it is about to be replaced.
+      const color = on ? (t.kept ? C.bright : C.hover) : t.kept ? C.dim : C.faint;
+      const tx = ix + icon + this.px(8);
+      if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, (closing ? c.x : right - this.px(8)) - this.px(10));
+      if (closing && c.x >= x0) {
+        if (hot && this.hoverClose) B.rect(c.x, c.y, c.w, c.h, C.hover, 0.16, this.px(5));
+        B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
+      }
+    }
   }
 
   private treeBar(): { x: number; y: number; w: number; h: number } | null {
@@ -1026,6 +1330,11 @@ export class App {
       for (let i = first; i < last; i++) {
         const y = this.codeTop + i * this.lineH - this.scrollY;
         const line = doc.lines[i];
+        const marked = i === this.markLine;
+        if (marked) {
+          L.rect(textLeft, y, viewW, this.lineH, C.accent, 0.16);
+          G.rect(x0, y, this.gutterW, this.lineH, C.accent, 0.16);
+        }
 
         for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
           const mx0 = this.colToX(line, this.matches[mi].col), mx1 = this.colToX(line, this.matches[mi].col + qn);
@@ -1040,7 +1349,7 @@ export class App {
 
         // Line number, right aligned.
         const num = String(i + 1);
-        G.text(FONT_CODE, num, numRight - num.length * cellW, y + textDy, C.faint);
+        G.text(FONT_CODE, num, numRight - num.length * cellW, y + textDy, marked ? C.bright : C.faint);
 
         const tokens = doc.tokensOf(i);
         let t = 0;
@@ -1065,12 +1374,13 @@ export class App {
       G.rect(textLeft - 1, this.codeTop, 1, this.codeViewH(), C.line, this.scrollX > 0 ? 1 : 0);
     }
 
-    // Path bar.
+    // Tabs, and under them the path of the shown file.
     const B = this.chrome;
-    B.rect(x0, 0, this.w - x0, this.barH, C.bar);
-    B.rect(x0, this.barH - 1, this.w - x0, 1, C.line);
+    this.drawTabs();
+    B.rect(x0, this.tabH, this.w - x0, this.barH, C.bar);
+    B.rect(x0, this.codeTop - 1, this.w - x0, 1, C.line);
     const parts = this.relativePath();
-    const ty = this.uiTop(0, this.barH, FONT_UI);
+    const ty = this.uiTop(this.tabH, this.barH, FONT_UI);
     const limit = (this.findOpen ? this.findField().x : this.w) - this.px(16);
     let x = x0 + this.px(16);
     for (let i = 0; i < parts.length; i++) {
@@ -1134,6 +1444,7 @@ export class App {
       this.hoverRow = -1;
       this.hoverButton = false;
       this.hoverHead = false;
+      this.hoverTab = -1;
       if (!this.tree.root) {
         this.pick = -1;
         this.recents = this.host.recent();   // another window may have opened a folder meanwhile
@@ -1148,7 +1459,7 @@ export class App {
     }
 
     if (this.palette) {
-      const at = this.hitAt(x, y);
+      const at = this.palette === 'line' ? -1 : this.hitAt(x, y);
       if (kind === POINTER_MOVE) this.host.setCursor(at >= 0 ? 1 : 0);
       else if (button === 0) {
         if (at >= 0) this.take(at);
@@ -1193,6 +1504,7 @@ export class App {
 
     if (kind === POINTER_MOVE) {
       this.hoverRow = this.rowAt(x, y);
+      this.hoverTabAt(x, y);
       this.hoverButton = !this.tree.root && this.inRect(this.welcome().button, x, y);
       if (!this.tree.root) this.pick = this.welcomeRowAt(x, y);
       this.hoverHead = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.headBox(), x, y);
@@ -1205,7 +1517,20 @@ export class App {
     }
 
     // POINTER_DOWN
+    const tab = this.overDivider(x) ? { index: -1, close: false } : this.tabHit(x, y);
+    if (tab.index >= 0 && (button === 2 || (button === 0 && tab.close))) {
+      // The close button, or the middle button anywhere on the tab.
+      this.closeTab(tab.index);
+      this.layout();
+      this.hoverTabAt(x, y);
+      return;
+    }
     if (button !== 0) return;
+    if (tab.index >= 0) {
+      if (clicks >= 2) this.tabs[tab.index].kept = true;
+      this.switchTab(tab.index);
+      return;
+    }
     if (!this.tree.root) {
       if (this.inRect(this.welcome().button, x, y)) this.host.pickFolder();
       else this.choose(this.welcomeRowAt(x, y));
@@ -1225,11 +1550,12 @@ export class App {
     if (row >= 0) {
       this.focus = 'tree';
       this.treeCursor = row;
-      this.activateRow(row);
+      this.activateRow(row, clicks >= 2);
       return;
     }
     if (this.inCode(x, y)) {
       this.focus = 'code';
+      this.markLine = -1;
       const doc = this.doc!;
       const p = this.posAt(x, y);
       if (clicks >= 3) {
@@ -1256,15 +1582,39 @@ export class App {
     }
   }
 
-  private activateRow(row: number): void {
+  /** Take a row of the tree: a folder opens or closes, a file is shown. `keep` gives the file a tab that stays. */
+  private activateRow(row: number, keep = false): void {
     const n: TreeNode | undefined = this.tree.rows[row];
     if (!n) return;
     if (n.dir) this.tree.toggle(n);
-    else this.openFile(n.path);
+    else this.openFile(n.path, 0, keep);
+  }
+
+  private lineKey(name: string): void {
+    if (name === 'Escape') {
+      this.markLine = -1;
+      this.scrollY = this.lineFrom;
+      this.clampScroll();
+      this.closePalette();
+    } else if (name === 'Enter') {
+      this.closePalette();
+      this.focus = 'code';
+    } else {
+      const digit = name.length === 1 && name >= '0' && name <= '9';
+      if (name !== 'Backspace' && !(digit && this.query.length < 9)) return;
+      this.query = typed(this.query, name) ?? this.query;
+      if (Number(this.query) > 0) this.showLine(Number(this.query));
+      else {
+        this.markLine = -1;
+        this.scrollY = this.lineFrom;
+        this.clampScroll();
+      }
+    }
   }
 
   private paletteKey(name: string): void {
-    if (name === 'Escape') this.closePalette();
+    if (this.palette === 'line') this.lineKey(name);
+    else if (name === 'Escape') this.closePalette();
     else if (name === 'Enter') this.take(this.hitPick);
     else if (name === 'ArrowDown' || name === 'ArrowUp') {
       this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + (name === 'ArrowDown' ? 1 : -1)));
@@ -1289,6 +1639,11 @@ export class App {
       return;
     }
     if (this.switcher) return;
+    if (this.doc && y < this.tabH && x >= this.codeX) {
+      this.tabScroll += dx !== 0 ? dx : dy;
+      this.hoverTabAt(x, y);
+      return;
+    }
     if (this.tree.root && this.sideVisible && x < this.sideW) this.treeScroll += dy;
     else if (this.doc) {
       this.scrollX += dx;
@@ -1300,7 +1655,16 @@ export class App {
 
   key(name: string, mods: number): void {
     this.layout();
+    if ((mods & MOD_CTRL) !== 0) {
+      if (name === 'Tab' && !this.palette && !this.switcher) this.stepTab((mods & MOD_SHIFT) !== 0 ? -1 : 1);
+      return;
+    }
     if ((mods & MOD_CMD) !== 0) {
+      if (name.length === 1 && name >= '1' && name <= '9' && !this.palette && !this.switcher) {
+        // Command with a digit: that tab, counted from the left; 9 is always the last one.
+        this.switchTab(name === '9' ? this.tabs.length - 1 : Number(name) - 1);
+        return;
+      }
       if (this.doc && this.focus !== 'tree' && !this.palette && !this.switcher) {
         if (name === 'ArrowUp') this.scrollY = 0;
         else if (name === 'ArrowDown') this.scrollY = this.codeContentH();
@@ -1347,7 +1711,7 @@ export class App {
           for (let i = cur - 1; i >= 0; i--) if (rows[i].depth < node.depth) { next = i; break; }
         }
       } else if (name === 'Enter' || name === 'Space') {
-        if (node) this.activateRow(cur);
+        if (node) this.activateRow(cur, name === 'Enter');
       } else if (name === 'Tab' && this.doc) {
         this.focus = 'code';
       }
@@ -1370,7 +1734,11 @@ export class App {
     else if (name === 'Home') this.scrollY = 0;
     else if (name === 'End') this.scrollY = this.codeContentH();
     else if (name === 'Tab' && this.sideVisible) this.focus = 'tree';
-    else if (name === 'Escape') { if (this.findOpen) this.closeFind(); else this.selA = this.selB = null; }
+    else if (name === 'Escape') {
+      if (this.markLine >= 0) this.markLine = -1;
+      else if (this.findOpen) this.closeFind();
+      else this.selA = this.selB = null;
+    }
     this.clampScroll();
   }
 
@@ -1380,13 +1748,20 @@ export class App {
       else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }
       return;
     }
-    if (id === CMD_GO_TO_FILE || id === CMD_SEARCH) {
-      const mode = id === CMD_SEARCH ? 'search' : 'files';
+    if (id === CMD_GO_TO_FILE || id === CMD_SEARCH || id === CMD_GO_TO_LINE) {
+      const mode = id === CMD_SEARCH ? 'search' : id === CMD_GO_TO_LINE ? 'line' : 'files';
       if (this.palette === mode) this.closePalette();
-      else this.openPalette(mode);
+      else {
+        if (this.palette === 'line') this.lineKey('Escape');
+        this.openPalette(mode);
+      }
       return;
     }
     if (this.switcher || this.palette) return;
+    if (id === CMD_NEXT_TAB || id === CMD_PREVIOUS_TAB) {
+      this.stepTab(id === CMD_NEXT_TAB ? 1 : -1);
+      return;
+    }
     if (id === CMD_BACK || id === CMD_FORWARD) {
       this.travel(id === CMD_BACK ? -1 : 1);
       return;
