@@ -270,6 +270,8 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'cmdkey') app.key(v, 8);
     else if (k === 'close') app.closeTab();
     else if (k === 'type') { for (const ch of v) app.key(ch === ' ' ? 'Space' : ch, 0); }
+    else if (k === 'text') app.text(v, true);
+    else if (k === 'compose') app.text(v, false);
     else if (k === 'drop') app.setDropping(v === '1');
     else if (k === 'command') app.command(a);
     else if (k === 'look') app.setTheme(v !== 'light');
@@ -297,6 +299,8 @@ function openNewWindow(): void {
 }
 
 // ---- window mode ----------------------------------------------------------------------------------------------------
+let inputSign = '';
+
 function run(startPath: string): void {
   readChoices();
   const menus = (): Menu[] => [
@@ -328,11 +332,28 @@ function run(startPath: string): void {
   const first = startPath || (windowIndex > 0 ? '' : remembered());
   if (first) openPath(first);
 
+  // The input method is on while a field takes text, and puts its candidates by that field's caret. Told after every
+  // event, not only after a frame: the keys that follow the one that opened a field should already go through it.
+  const syncInput = (): void => {
+    const input = app ? app.input() : null;
+    const sign = input ? `${input.field} ${input.x} ${input.y} ${input.h}` : '';
+    if (sign === inputSign) return;
+    if (inputSign && (!input || !inputSign.startsWith(input.field + ' '))) w.setTextInput(null);   // left that field: what was being composed in it goes
+    if (input) w.setTextInput({ x: input.x, y: input.y, width: input.w, height: input.h });
+    inputSign = sign;
+  };
   w.onEvent = (e: WindowEvent) => {
+    if (!app) return;
+    handle(e);
+    syncInput();
+  };
+  const handle = (e: WindowEvent): void => {
     if (!app) return;
     if (e.type === 'pointer') app.pointer(POINTER_KIND[e.kind], e.x, e.y, e.button, e.clicks, e.mods);
     else if (e.type === 'wheel') app.wheel(e.x, e.y, e.dx, e.dy);
     else if (e.type === 'key') app.key(keyName(e.key), e.mods);
+    else if (e.type === 'text') app.text(e.text, true);
+    else if (e.type === 'compose') app.text(e.text, false);
     else if (e.type === 'menu') {
       if (e.id === CMD_OPEN) wantPick = true;
       else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { saveSession(true); w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
@@ -371,6 +392,7 @@ function run(startPath: string): void {
   w.onFrame = (t) => {
     frame(game, t);
     if (app && app.busy) w.requestFrame();
+    syncInput();
   };
   setInterval(() => { if (app && app.poll()) w.requestFrame(); saveSession(); }, 1000);
   // A frame drawn before the window is on screen may never be shown, and nothing asks for another until there is
