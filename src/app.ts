@@ -2356,7 +2356,9 @@ export class App {
           if (single && line.length > 2000) {
             from = Math.max(0, this.xToCol(line, rows, 0, textLeft - originX) - echo.length);
             to = Math.min(line.length, this.xToCol(line, rows, 0, right - originX) + echo.length);
-          }
+            const c = line.charCodeAt(from);
+            if (from > 0 && c >= 0xdc00 && c < 0xe000) from--;   // not from the middle of a character
+          } else if (!single && r0 > 0) from = Math.max(0, rows.starts[r0] - echo.length);   // the rows above are not in view
           let seen = 0, tried = 0;
           let known = from, cells = single ? this.cellsTo(line, from) : 0;   // cells up to a character already walked to
           for (let at = line.indexOf(echo, from); at >= 0 && at < to && seen < 2000 && tried < 20000; at = line.indexOf(echo, at + echo.length)) {
