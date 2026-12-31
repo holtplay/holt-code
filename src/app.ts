@@ -105,6 +105,8 @@ interface Tab {
   pictureZoom: number;
   /** Which match of find was the current one; -1 for none. */
   matchAt: number;
+  /** What find was looking for then. */
+  matchFor: string;
   kept: boolean;
 }
 
@@ -251,6 +253,8 @@ export class App {
       this.treeScroll = Math.round(this.treeScroll * ratio);
       this.tabScroll = Math.round(this.tabScroll * ratio);
       this.scaleTabs(ratio);
+      this.lineFrom = Math.round(this.lineFrom * ratio);
+      this.lineFromX = Math.round(this.lineFromX * ratio);
       this.applyFonts();
     }
   }
@@ -311,6 +315,9 @@ export class App {
    * `visit` says how it enters the history: 0 as a new entry, 1 as a soft one, 2 not at all. `keep` makes its tab stay.
    */
   private openFile(path: string, visit = 0, keep = false): void {
+    // With nothing shown the history stands past its end; the file closed last, opened again, is that same entry.
+    const past = this.history.length;
+    if (visit !== 2 && past > 0 && this.historyAt === past && this.history[past - 1].path === path) this.historyAt--;
     const now = this.history[this.historyAt];
     if (now && this.doc && visit !== 2) now.scrollY = this.scrollY;
     if (visit === 0 && now && now.path === path) now.soft = false;
@@ -328,7 +335,7 @@ export class App {
     if (at >= 0) {
       if (keep) this.tabs[at].kept = true;
     } else {
-      const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, matchAt: -1, kept: keep };
+      const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept: keep };
       at = this.tabs.findIndex((t) => !t.kept);
       if (at >= 0) this.tabs[at] = tab;
       else {
@@ -353,6 +360,7 @@ export class App {
     t.selB = this.selB;
     t.pictureZoom = this.pictureZoom;
     t.matchAt = this.matchIndex;
+    t.matchFor = this.findQuery;
   }
 
   /** Bring a tab to the front, as it was left; its file is read again when it changed meanwhile. */
@@ -377,7 +385,7 @@ export class App {
     this.updateTitle();
     if (this.doc.isText) {
       this.search(false);
-      if (t.matchAt < this.matches.length) this.matchIndex = t.matchAt;
+      if (t.matchFor === this.findQuery && t.matchAt < this.matches.length) this.matchIndex = t.matchAt;
     } else {
       // Find waits, out of sight, for the next tab with text.
       this.matches = [];
@@ -388,10 +396,10 @@ export class App {
     this.hoverTabAt(this.mx, this.my);
   }
 
-  /** Text became `ratio` times as large: the tabs that are not shown stay on the lines they were left on. */
-  private scaleTabs(ratio: number): void {
+  /** Everything, or only text, became `ratio` times as large: the tabs that are not shown stay where they were left. */
+  private scaleTabs(ratio: number, textOnly = false): void {
     for (let i = 0; i < this.tabs.length; i++) {
-      if (i === this.tabAt) continue;
+      if (i === this.tabAt || (textOnly && this.tabs[i].doc.picture)) continue;
       this.tabs[i].scrollX = Math.round(this.tabs[i].scrollX * ratio);
       this.tabs[i].scrollY = Math.round(this.tabs[i].scrollY * ratio);
     }
@@ -460,8 +468,7 @@ export class App {
       this.markLine = -1;
       this.drag = null;
       this.hoverTab = -1;
-      this.matches = [];
-      this.matchIndex = -1;
+      this.closeFind();
       this.focus = 'tree';
       this.updateTitle();
     }
@@ -485,10 +492,14 @@ export class App {
     this.historyAt += dir;
     to.soft = false;
     const y = to.scrollY;
+    const tabbed = this.tabs.some((t) => t.doc.path === to.path);
     this.openFile(to.path, 2);
-    this.layout();
-    this.scrollY = y;
-    this.clampScroll();
+    if (!tabbed) {
+      // A file with a tab comes back as its tab was left; one without, where the history last saw it.
+      this.layout();
+      this.scrollY = y;
+      this.clampScroll();
+    }
     this.showInTree(to.path);
   }
 
@@ -515,7 +526,7 @@ export class App {
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
     if (this.palette === 'line' && !this.doc.isText) this.palette = null;
     if (this.drag === 'select') this.drag = null;
-    if (!this.doc.isText) this.closeFind();
+    if (doc.isText && !this.doc.isText) this.closeFind();
     this.search(false);
     if (was) {
       // Stay on the match that was current, or the next one after where it was.
@@ -1779,7 +1790,7 @@ export class App {
     else if (name === 'Tab' && this.sideVisible) this.focus = 'tree';
     else if (name === 'Escape') {
       if (this.markLine >= 0) this.markLine = -1;
-      else if (this.findOpen) this.closeFind();
+      else if (this.findOpen && this.doc.isText) this.closeFind();
       else this.selA = this.selB = null;
     }
     this.clampScroll();
@@ -1823,7 +1834,7 @@ export class App {
       this.applyFonts();
       this.layout();
       this.scrollY = Math.round(topLine * this.lineH);
-      this.scaleTabs(this.lineH / before);
+      this.scaleTabs(this.lineH / before, true);
       this.clampScroll();
     } else if (id === CMD_COPY) {
       const text = this.selectedText();
