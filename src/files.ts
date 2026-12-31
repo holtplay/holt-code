@@ -118,16 +118,16 @@ export class Document {
       const st = statSync(path);
       d.bytes = st.size;
       if (st.size > MAX_BYTES) {
-        d.notice = `文件太大（${(st.size / 1048576).toFixed(1)} MB），不显示。`;
+        d.notice = '文件太大';
         return d;
       }
       buf = readFileSync(path);
-    } catch (e) {
-      d.notice = `读不了这个文件：${(e as { code?: string }).code ?? 'unknown error'}`;
+    } catch {
+      d.notice = '无法读取';
       return d;
     }
     if (buf.subarray(0, 8192).includes(0)) {
-      d.notice = '这是二进制文件，不显示。';
+      d.notice = '二进制文件';
       return d;
     }
     const text = buf.toString('utf8');
