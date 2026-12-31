@@ -14,6 +14,10 @@ export interface Span {
   /** The source line and column of the first character; col is -1 when the text is not the source's own. */
   line: number;
   col: number;
+  /** For the description of a picture: where the picture is, which picture of the text it is (0: none), and how wide it was asked to be in points (0: as it is). */
+  image: string;
+  pic: number;
+  picW: number;
 }
 
 export interface Block {
@@ -45,7 +49,7 @@ function block(kind: Block['kind'], line: number, quote: number, depth: number):
 
 const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', copy: '©', mdash: '—', ndash: '–', hellip: '…', rarr: '→', larr: '←' };
 
-interface Style { bold: boolean; italic: boolean; strike: boolean; link: string }
+interface Style { bold: boolean; italic: boolean; strike: boolean; link: string; image: string; pic: number; picW: number }
 
 /** A piece of a paragraph: its text and where each of its lines starts in the file. */
 interface Source {
@@ -94,13 +98,14 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
     const [line, col] = at >= 0 ? where(at) : [-1, -1];
     const last = out[out.length - 1];
     if (last && own && !code && !last.code && last.col >= 0 && last.line === line && last.col + last.text.length === col &&
-        last.bold === st.bold && last.italic === st.italic && last.strike === st.strike && last.link === st.link) {
+        last.bold === st.bold && last.italic === st.italic && last.strike === st.strike && last.link === st.link && last.pic === st.pic) {
       last.text += text;
       return;
     }
-    out.push({ text, bold: st.bold, italic: st.italic, code, strike: st.strike, link: st.link, line, col: own && col >= 0 ? col : -1 });
+    out.push({ text, bold: st.bold, italic: st.italic, code, strike: st.strike, link: st.link, line, col: own && col >= 0 ? col : -1, image: st.image, pic: st.pic, picW: st.picW });
   };
 
+  let pics = 0;   // pictures met so far: each is told from the one before it by its number
   // How far long addresses may still be followed: a text of nothing but unclosed ones is read once, not once each.
   let spare = s.length * 2;
 
@@ -219,7 +224,10 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
             else if (name === 'img') {
               const alt = /\balt\s*=\s*"([^"]*)"/.exec(body) || /\balt\s*=\s*'([^']*)'/.exec(body);
               const to = /\bsrc\s*=\s*"([^"]*)"/.exec(body) || /\bsrc\s*=\s*'([^']*)'/.exec(body);
-              if (alt && alt[1]) push(alt[1], -1, { ...st, link: to ? to[1] : st.link }, false, false);
+              const wide = /\bwidth\s*=\s*["']?(\d{1,5})(?:px)?["']?(?:\s|$)/.exec(body);
+              // The description stands for the picture where it cannot be shown; with none, its name does.
+              const says = alt && alt[1] ? alt[1] : to ? to[1].replace(/[?#].*$/, '').split('/').pop() || '' : '';
+              if (says) push(says, -1, { ...st, link: st.link || (to ? to[1] : ''), image: to ? to[1] : '', pic: to ? ++pics : 0, picW: wide ? Number(wide[1]) : 0 }, false, false);
             }
             i = close + 1; plain = i;
             continue;
@@ -289,9 +297,10 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
             flush(i);
             const before = out.length;
             // A picture inside a link (a badge) leads where the link leads.
-            walk(open + 1, close, { ...st, link: c === '!' ? st.link || to : to || st.link });
+            const inside: Style = c === '!' ? { ...st, link: st.link || to, image: to, pic: ++pics } : { ...st, link: to || st.link };
+            walk(open + 1, close, inside);
             // A picture with no description still shows that it is there.
-            if (c === '!' && out.length === before) push(to.split('/').pop() || to, -1, { ...st, link: st.link || to }, false, false);
+            if (c === '!' && out.length === before) push(to.split('/').pop() || to, -1, inside, false, false);
             i = after; plain = i;
             continue;
           }
@@ -342,7 +351,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
     }
     flush(end);
   };
-  walk(0, s.length, { bold: false, italic: false, strike: false, link: '' });
+  walk(0, s.length, { bold: false, italic: false, strike: false, link: '', image: '', pic: 0, picW: 0 });
   // No space at either end, none doubled.
   while (out.length && out[0].text.trim() === '' && !out[0].code) out.shift();
   while (out.length && out[out.length - 1].text.trim() === '' && !out[out.length - 1].code) out.pop();
@@ -674,6 +683,10 @@ export const MARK = -2;
 /** A place in the text of a page: a run by its number, and a character of it. */
 export interface Spot { seq: number; off: number }
 export interface Box { x: number; y: number; w: number; h: number; kind: number }
+/** A picture on the page: where it is, and where a press on it goes. */
+export interface Pic { x: number; y: number; w: number; h: number; src: string; link: string }
+/** The size of a picture in points, or null when it cannot be shown (then its description stands for it). */
+export type Sizer = (src: string) => { w: number; h: number } | null;
 
 export interface Faces {
   /** The height of a line set in a face. */
@@ -690,6 +703,7 @@ export interface Page {
   /** The same runs in the order they are read: a table cell by cell. */
   reading: Run[];
   boxes: Box[];
+  pictures: Pic[];
   height: number;
   /** How far to the right anything reaches: more than the width asked for when a table could not be made to fit. */
   width: number;
@@ -715,12 +729,24 @@ function breaksAnywhere(cp: number): boolean {
   return (cp >= 0x2e80 && cp < 0xa4d0) || (cp >= 0xac00 && cp < 0xd7a4) || (cp >= 0xf900 && cp < 0xfb00) || (cp >= 0xff00 && cp < 0xffef) || cp >= 0x1f000;
 }
 
+let sizer: Sizer | null = null;   // of the page being set
+
+/** How large a picture is set: as large as it is or was asked to be, and no wider than there is room. */
+function pictureSize(sp: Span, F: Faces, room: number): { w: number; h: number } | null {
+  const size = sizer && sp.image ? sizer(sp.image) : null;
+  if (!size || !(size.w > 0) || !(size.h > 0)) return null;
+  let w = (sp.picW > 0 ? sp.picW : size.w) * F.unit;
+  if (w > room) w = room;
+  w = Math.max(1, Math.round(w));
+  return { w, h: Math.max(1, Math.round((w * size.h) / size.w)) };
+}
+
 /**
  * Set spans as lines no wider than `width`, starting at (x, y). Returns the y below the last line. `align`: 0 left,
  * 1 centre, 2 right.
  */
 function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: number, base: number, kind: number, block: number, align = 0, cell = -1): number {
-  interface Piece { text: string; w: number; face: number; span: Span; off: number; space: boolean }
+  interface Piece { text: string; w: number; face: number; span: Span; off: number; space: boolean; tall: number }
   let line: Piece[] = [];
   let used = 0;
   let broke = 0, before = 0;
@@ -732,6 +758,11 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
     while (line.length && line[line.length - 1].space) { used -= line.pop()!.w; if (broke === 0) broke = 1; }
     let px = x + (align === 1 ? Math.max(0, (width - used) / 2) : align === 2 ? Math.max(0, width - used) : 0);
     px = Math.round(px);
+    // A picture taller than the text makes the line as tall as it is; the text stands at the foot of the line.
+    let high = lineH;
+    for (const p of line) if (p.tall > high) high = p.tall;
+    const top = y;
+    y += high - lineH;
     let last: Run | null = null;
     let lastSpan: Span | null = null;
     // What this line's first run is told of was left out before the line; what was just taken off its end is for the next.
@@ -741,6 +772,13 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
     let first = true;
     for (const p of line) {
       const sp = p.span;
+      if (p.tall > 0) {
+        page.pictures.push({ x: px, y: top + high - p.tall, w: p.w, h: p.tall, src: sp.image, link: sp.link });
+        px += p.w;
+        lastSpan = null;
+        last = null;
+        continue;
+      }
       const h = F.lineH(p.face);
       if (last && lastSpan === sp && last.face === p.face && (sp.col < 0 || last.col + last.text.length === sp.col + p.off)) {
         last.text += p.text;
@@ -768,8 +806,21 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
   };
 
   let codeOpen: Span | null = null;
+  let shown = 0;   // the picture whose description is being passed over
   for (const sp of spans) {
     const face = faceOf(sp);
+    if (sp.pic > 0) {
+      if (sp.pic === shown) continue;
+      const size = pictureSize(sp, F, width);
+      if (size) {
+        shown = sp.pic;
+        if (used + size.w > width && line.length > 0) end();
+        line.push({ text: '', w: size.w, face, span: sp, off: 0, space: false, tall: size.h });
+        used += size.w;
+        codeOpen = null;
+        continue;
+      }
+    }
     if (sp.text === '\n' && sp.col < 0 && !sp.code) {
       // One break more for each line that the file left empty.
       const empty = line.length === 0, had = before;
@@ -809,7 +860,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
           k += c > 0xffff ? 2 : 1;
         }
         if (k >= text.length) break;
-        line.push({ text: text.slice(0, k), w: part, face, span: sp, off: i, space: false });
+        line.push({ text: text.slice(0, k), w: part, face, span: sp, off: i, space: false, tall: 0 });
         used += part + extra;
         codeOpen = sp.code ? sp : null;
         end();
@@ -817,7 +868,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
         text = text.slice(k);
         w = widthOf(F, face, text);
       }
-      line.push({ text, w, face, span: sp, off: i, space });
+      line.push({ text, w, face, span: sp, off: i, space, tall: 0 });
       used += w + (sp.code && codeOpen !== sp ? pad * 2 : 0);
       codeOpen = sp.code ? sp : null;
       i = j;
@@ -829,8 +880,9 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
 }
 
 /** Set the blocks of a file as a page `width` wide. `tokens` colours the lines of a code block. */
-export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens, lineCount: number): Page {
-  const page: Page = { runs: [], reading: [], boxes: [], height: 0, width: 0, lines: [], ys: [] };
+export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens, lineCount: number, sizeOf?: Sizer): Page {
+  const page: Page = { runs: [], reading: [], boxes: [], pictures: [], height: 0, width: 0, lines: [], ys: [] };
+  sizer = sizeOf ?? null;
   const u = F.unit;
   const bodyH = F.lineH(F_BODY);
   const codeH = F.lineH(F_CODE);
@@ -937,8 +989,12 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
       const want: number[] = new Array(n).fill(0);
       for (let r = 0; r < b.rows.length; r++) {
         for (let c = 0; c < n; c++) {
-          let cw = 0;
-          for (const sp of b.rows[r][c]) cw += widthOf(F, sp.code ? F_CODE : r === 0 || sp.bold ? F_BOLD : F_BODY, sp.text) + (sp.code ? Math.round(u * 8) : 0);
+          let cw = 0, seen = 0;
+          for (const sp of b.rows[r][c]) {
+            const size = sp.pic > 0 ? pictureSize(sp, F, Math.round(u * 240)) : null;
+            if (size) { if (sp.pic !== seen) cw += size.w; seen = sp.pic; continue; }
+            cw += widthOf(F, sp.code ? F_CODE : r === 0 || sp.bold ? F_BOLD : F_BODY, sp.text) + (sp.code ? Math.round(u * 8) : 0);
+          }
           want[c] = Math.max(want[c], Math.ceil(cw) + 1);
         }
       }
@@ -1000,6 +1056,7 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
   page.height = y + Math.round(u * 40);
   mark(Math.max(lineCount, page.lines.length ? page.lines[page.lines.length - 1] + 1 : 1), page.height);
   // Flowing a table's cells puts later runs above earlier ones: order by place, so that a range of y is a range of runs.
+  sizer = null;
   page.reading = page.runs.slice();
   page.runs.sort((a, b) => a.y - b.y || a.x - b.x);
   return page;

@@ -17,7 +17,7 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 - Back and forward through the files that were shown (Cmd+[ and Cmd+]).
 - The open file and the tree follow changes on disk.
 - Image files are shown as pictures (fit to the pane, zoomable).
-- Markdown files can be read as pages (Shift+Cmd+V, or the button in the bar): find, go to line and the place in the file carry over; links open files of the project; text can be selected and copied as it reads.
+- Markdown files can be read as pages (Shift+Cmd+V, or the button in the bar): find, go to line and the place in the file carry over; links open files of the project; text can be selected and copied as it reads; pictures of the project are shown.
 - The fields take text from the system's input methods; tabs can be dragged along the strip.
 - Syntax highlighting, line numbers, text selection and copy, find in file, zoom, scrolling in both directions.
 - Long lines can be folded to the width of the pane (显示 → 自动换行); the rows that follow keep the line's indentation.
