@@ -1094,7 +1094,8 @@ export function spotAt(page: Page, F: Faces, px: number, py: number, under = fal
   if (runs.length === 0) return null;
   // On a line a picture made tall, the text is at its foot. In the cell of a table, only what the cell holds.
   for (const a of page.areas) {
-    if (a.line >= 0 && px >= a.x && px < a.x + a.w && py >= a.y && py < a.y + a.h) { py = a.line; break; }
+    // (Outside a table such a line is as wide as the page, margins and all.)
+    if (a.line >= 0 && py >= a.y && py < a.y + a.h && (a.cell < 0 || (px >= a.x && px < a.x + a.w))) { py = a.line; break; }
   }
   for (const a of page.areas) {
     if (a.line >= 0 || px < a.x || px >= a.x + a.w || py < a.y || py >= a.y + a.h) continue;

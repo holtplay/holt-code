@@ -1199,7 +1199,10 @@ export class App {
     const top = this.page && this.pageOf === doc ? lineOfY(this.page, this.scrollY) : -1;
     // What is selected is kept by where it is in the file, when the page is the same file set anew.
     const same = this.page !== null && this.pageOf === doc;
-    const keptA = same ? this.sourceOf(this.pageA) : null, keptB = same ? this.sourceOf(this.pageB) : null;
+    const forward = this.pageA && this.pageB ? compareSpots(this.pageA, this.pageB) <= 0 : true;
+    const keptA = same ? this.sourceOf(this.pageA, forward ? 1 : -1) : null, keptB = same ? this.sourceOf(this.pageB, forward ? -1 : 1) : null;
+    // The mark of an item is no text of the file: a selection that began on one begins on it again.
+    const markA = same && this.onMark(this.pageA), markB = same && this.onMark(this.pageB);
     const fonts = this.atlas.fonts;
     const faces: Faces = {
       unit: this.s * this.zoom,
@@ -1233,25 +1236,46 @@ export class App {
       if (at) at.push(r); else this.pageLines.set(r.line, [r]);
     }
     if (top >= 0) this.scrollY = Math.round(yOfLine(this.page, top));
-    const a = keptA ? this.spotFor(keptA) : null, b = keptB ? this.spotFor(keptB) : null;
+    const a = keptA ? this.spotFor(keptA, markA) : null, b = keptB ? this.spotFor(keptB, markB) : null;
     if (a && b) { this.pageA = a; this.pageB = b; }
   }
 
-  /** Where in the file a place of the page is, when it is in text the file has as it is. */
-  private sourceOf(at: Spot | null): Pos | null {
-    const r = at && this.page ? this.page.reading[at.seq] : null;
-    return r && at && r.col >= 0 && r.line >= 0 ? { line: r.line, col: r.col + at.off } : null;
+  /**
+   * Where in the file a place of the page is. A place in text the file does not have as it is written (the mark
+   * of an item, a character written as an entity) is taken as the nearest text that it does have, towards `way`.
+   */
+  private sourceOf(at: Spot | null, way: number): Pos | null {
+    const R = this.page ? this.page.reading : [];
+    if (!at || !R[at.seq]) return null;
+    const r = R[at.seq];
+    if (r.col >= 0 && r.line >= 0) return { line: r.line, col: r.col + at.off };
+    for (let i = at.seq + way, n = 0; i >= 0 && i < R.length && n < 64; i += way, n++) {
+      if (R[i].col >= 0 && R[i].line >= 0) return { line: R[i].line, col: R[i].col + (way > 0 ? 0 : R[i].text.length) };
+    }
+    return null;
   }
 
-  /** The place of the page that shows a place of the file. */
-  private spotFor(at: Pos): Spot | null {
+  private onMark(at: Spot | null): boolean {
+    const r = at && this.page ? this.page.reading[at.seq] : null;
+    return !!r && !!at && r.cell === MARK && at.off === 0;
+  }
+
+  /** The place of the page that shows a place of the file, or the nearest that the page has on that line. */
+  private spotFor(at: Pos, mark: boolean): Spot | null {
     const runs = this.pageLines.get(at.line);
-    if (!runs) return null;
-    let found: Spot | null = null;
+    if (!runs || !this.page) return null;
+    let found: Spot | null = null, far = Infinity;
     for (const r of runs) {
-      if (at.col < r.col || at.col > r.col + r.text.length) continue;
-      found = { seq: r.seq, off: at.col - r.col };
-      if (at.col < r.col + r.text.length) break;   // inside it, not only at its end
+      const end = r.col + r.text.length;
+      const d = at.col < r.col ? r.col - at.col : at.col > end ? at.col - end : 0;
+      // Inside a run rather than at the end of the one before it; else the nearest, a space a fold took being gone.
+      if (d > far || (d === far && !(d === 0 && at.col < end))) continue;
+      far = d;
+      found = { seq: r.seq, off: Math.max(0, Math.min(r.text.length, at.col - r.col)) };
+    }
+    if (found && mark && found.off === 0) {
+      const before = this.page.reading[found.seq - 1];
+      if (before && before.cell === MARK && before.block === this.page.reading[found.seq].block) found = { seq: before.seq, off: 0 };
     }
     return found;
   }
