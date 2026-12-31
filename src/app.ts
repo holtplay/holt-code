@@ -160,6 +160,11 @@ export class App {
       this.treeCursor = -1;
       this.selA = this.selB = null;
       this.updateTitle();
+      const readme = this.tree.rows.findIndex((n) => !n.dir && /^readme(\.|$)/i.test(n.name));
+      if (readme >= 0) {
+        this.treeCursor = readme;
+        this.openFile(this.tree.rows[readme].path);
+      }
       return;
     }
     const folder = parentOf(clean);
@@ -249,7 +254,7 @@ export class App {
     else {
       if (this.sideVisible) this.drawTree();
       if (this.doc) this.drawCode();
-      else this.drawHint('从左边选一个文件', '↑ ↓ 在文件树里移动，回车展开文件夹');
+      else this.drawEmpty();
     }
 
     this.side.end();
@@ -269,8 +274,8 @@ export class App {
   }
 
   private welcomeButton(): { x: number; y: number; w: number; h: number } {
-    const bw = this.px(190), bh = this.px(40);
-    return { x: Math.round((this.w - bw) / 2), y: Math.round(this.h / 2), w: bw, h: bh };
+    const bw = this.px(132), bh = this.px(40);
+    return { x: Math.round((this.w - bw) / 2), y: Math.round((this.h - bh) / 2), w: bw, h: bh };
   }
 
   private drawWelcome(): void {
@@ -278,20 +283,12 @@ export class App {
     const cx = this.w / 2;
     const b = this.welcomeButton();
     L.rect(0, 0, this.w, this.h, C.code);
-    this.centered(L, FONT_UI, 'Holt Code', cx, b.y - this.px(84), C.bright);
-    this.centered(L, FONT_UI, '只读的代码查看器，每个像素都由 stage 画出', cx, b.y - this.px(54), C.dim);
     L.rect(b.x, b.y, b.w, b.h, this.hoverButton ? 0x388bfd : C.accent, 1, this.px(8));
-    this.centered(L, FONT_UI, '打开文件夹   ⌘O', cx, this.uiTop(b.y, b.h, FONT_UI), 0xffffff);
-    this.centered(L, FONT_UI, '也可以把文件夹或文件拖进窗口', cx, b.y + b.h + this.px(22), C.faint);
+    this.centered(L, FONT_UI, '打开…', cx, this.uiTop(b.y, b.h, FONT_UI), 0xffffff);
   }
 
-  private drawHint(title: string, sub: string): void {
-    const L = this.chrome;
-    const x0 = this.codeX;
-    const cx = x0 + (this.w - x0) / 2;
-    L.rect(x0, 0, this.w - x0, this.h, C.code);
-    this.centered(L, FONT_UI, title, cx, Math.round(this.h / 2) - this.px(20), C.dim);
-    this.centered(L, FONT_UI, sub, cx, Math.round(this.h / 2) + this.px(8), C.faint);
+  private drawEmpty(): void {
+    this.chrome.rect(this.codeX, 0, this.w - this.codeX, this.h, C.code);
     this.drawDivider();
   }
 
@@ -477,16 +474,13 @@ export class App {
     B.rect(x0, this.barH - 1, this.w - x0, 1, C.line);
     const parts = this.relativePath();
     const ty = this.uiTop(0, this.barH, FONT_UI);
-    const info = doc.notice ? '' : `${doc.language.name}  ·  ${doc.lines.length} 行`;
-    const infoW = B.measure(FONT_UI, info);
-    const limit = this.w - infoW - this.px(36);
+    const limit = this.w - this.px(16);
     let x = x0 + this.px(16);
     for (let i = 0; i < parts.length; i++) {
       const lastPart = i === parts.length - 1;
       x = B.text(FONT_UI, parts[i], x, ty, lastPart ? C.bright : C.dim, 1, limit);
       if (!lastPart) x = B.text(FONT_UI, '  ›  ', x, ty, C.faint, 1, limit);
     }
-    B.text(FONT_UI, info, this.w - infoW - this.px(16), ty, C.faint);
 
     const v = this.codeBarV();
     if (v) B.rect(v.x, v.y, v.w, v.h, C.hover, this.drag === 'codeBarV' ? 0.5 : 0.28, v.w / 2);

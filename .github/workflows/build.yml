@@ -1,0 +1,68 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  TSN_NO_TELEMETRY: "1"
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - id: tsn
+        run: echo "sha=$(cat .tsn-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: bytemain/tsn
+          ref: ${{ steps.tsn.outputs.sha }}
+          path: .tsn
+      - uses: actions/cache@v4
+        with:
+          path: |
+            .tsn/target
+            .tsn/gpu/vendor
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: tsn-${{ runner.os }}-${{ runner.arch }}-${{ steps.tsn.outputs.sha }}
+          restore-keys: tsn-${{ runner.os }}-${{ runner.arch }}-
+      - name: Build tsn
+        working-directory: .tsn
+        run: |
+          cargo build --release
+          gpu/build.sh
+          win/build.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Build the app
+        run: |
+          mkdir -p build
+          .tsn/target/release/tsn build src/native.ts -o build/holt-code
+      - name: Screenshots
+        run: scripts/snapshots.sh
+      - name: Bundle
+        run: scripts/bundle.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: build/shots/*.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HoltCode-mac-arm64
+          path: build/HoltCode-mac-arm64.zip
