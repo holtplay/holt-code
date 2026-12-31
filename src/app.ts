@@ -197,6 +197,11 @@ const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
+/** Whether a character is part of a word of code: a letter, a digit, _ or $. */
+function isWordCode(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
+}
+
 interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
 
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
@@ -2326,6 +2331,8 @@ export class App {
         mi = lo;
       }
       const qn = this.findQuery.length;
+      // The word that is selected is marked wherever else it stands in view.
+      const echo = this.drag === 'select' ? '' : this.wordSelected(sel);
 
       for (let i = first; i < doc.lines.length; i++) {
         const row0 = map.firstRow(i);
@@ -2347,6 +2354,19 @@ export class App {
           if (r1 < count && col >= rows.starts[r1]) continue;   // on a row below the pane
           if (r0 > 0 && col + qn <= rows.starts[r0]) continue;   // on a row above it
           this.band(line, rows, col, col + qn, false, r0, r1, y0, originX, 1, C.match, mi === this.matchIndex ? C.matchOn : C.matchOff, this.px(3));
+        }
+
+        if (echo) {
+          let seen = 0;
+          for (let at = line.indexOf(echo); at >= 0 && seen < 2000; at = line.indexOf(echo, at + echo.length)) {
+            const end = at + echo.length;
+            if (r1 < count && at >= rows.starts[r1]) break;   // on a row below the pane, and so are the rest
+            if (r0 > 0 && end <= rows.starts[r0]) continue;   // on a row above it
+            if ((at > 0 && isWordCode(line.charCodeAt(at - 1))) || (end < line.length && isWordCode(line.charCodeAt(end)))) continue;
+            if (sel && i === sel[0].line && at === sel[0].col) continue;   // the one that is selected
+            seen++;
+            this.band(line, rows, at, end, false, r0, r1, y0, originX, 1, C.selection, 0.45, this.px(3));
+          }
         }
 
         if (sel && i >= sel[0].line && i <= sel[1].line) {
@@ -2666,7 +2686,7 @@ export class App {
         this.selB = p.line + 1 < doc.lines.length ? { line: p.line + 1, col: 0 } : { line: p.line, col: doc.lines[p.line].length };
       } else if (clicks === 2) {
         const line = doc.lines[p.line];
-        const word = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
+        const word = isWordCode;
         let a = Math.min(p.col, Math.max(0, line.length - 1)), b = a;
         if (line.length > 0 && word(line.charCodeAt(a))) {
           while (a > 0 && word(line.charCodeAt(a - 1))) a--;
@@ -2917,6 +2937,15 @@ export class App {
     } else if ((id === CMD_FIND_NEXT || id === CMD_FIND_PREVIOUS) && this.findOpen) {
       this.stepMatch(id === CMD_FIND_NEXT ? 1 : -1);
     }
+  }
+
+  /** The selection when it is one whole word of code, else ''. */
+  private wordSelected(sel: [Pos, Pos] | null): string {
+    if (!sel || !this.doc || sel[0].line !== sel[1].line) return '';
+    const line = this.doc.lines[sel[0].line], a = sel[0].col, b = sel[1].col;
+    if (b - a > 200 || (a > 0 && isWordCode(line.charCodeAt(a - 1))) || (b < line.length && isWordCode(line.charCodeAt(b)))) return '';
+    for (let k = a; k < b; k++) if (!isWordCode(line.charCodeAt(k))) return '';
+    return line.slice(a, b);
   }
 
   private selectedText(): string {

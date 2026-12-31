@@ -35,6 +35,8 @@ shot go-to-file-line "$ROOT" --do command=16 --do type=syntax.ts:120 --do wait=8
 shot menu-tree "$ROOT" --do menu=200,466 --do move=270,520
 shot menu-tab "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do menu=640,40 --do move=700,100
 shot menu-code "$ROOT/src/app.ts" --do down=900,400 --do move=1500,640 --do up=1500,640 --do menu=1300,700
+shot word-echo "$ROOT/src/app.ts" --do dblclick=700,241
+shot light-word-echo "$ROOT/src/app.ts" --do look=light --do dblclick=700,241
 shot binary "$ROOT/build/holt-code"
 shot wrap "$ROOT/AGENTS.md" --do command=22
 shot wrap-code "$ROOT/scripts/snapshots.sh" --do command=22 --do wheel=0,600 --do down=900,500 --do move=1700,700 --do up=1700,700
