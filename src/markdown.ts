@@ -63,6 +63,10 @@ function isWordChar(s: string, i: number): boolean {
   if (c < 128) return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
   return /[\p{L}\p{N}]/u.test(String.fromCodePoint(s.codePointAt(i)!));
 }
+/** Whether a letter is of a script written with spaces between words (not Thai, Khmer, Chinese and the like). */
+function alphabetic(c: number): boolean {
+  return c < 0x0e00 || (c >= 0x1e00 && c < 0x2000);
+}
 function isPunct(ch: string | undefined): boolean {
   return ch !== undefined && /[!-\/:-@\[-`{-~\u3000-\u303f\uff00-\uff0f\uff1a-\uff20\u2010-\u2027]/.test(ch);
 }
@@ -252,15 +256,19 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
           if (s[after] === '(') {
             let paren = 0, stop = -1;
             // As far as marks reach; an address longer than that (a picture written into the file) to its end.
-            let far = Math.min(end, after + REACH);
-            if (far < end && s.startsWith('data:', after + 1) && spare > 0) {
-              const shut = s.indexOf(')', far);
-              far = shut < 0 ? end : Math.min(end, shut + 1);
-              spare -= far - after;
-            }
-            for (let j = after; j < far; j++) {
+            let j = after, far = Math.min(end, after + REACH);
+            for (; j < far; j++) {
               if (s[j] === '(') paren++;
               else if (s[j] === ')' && --paren === 0) { stop = j; break; }
+            }
+            if (stop < 0 && far < end && spare > 0 && /^[ <]*data:/.test(s.slice(after + 1, after + 12))) {
+              const shut = s.indexOf(')', far);
+              const farther = shut < 0 ? end : Math.min(end, shut + 1);
+              spare -= farther - far;
+              for (; j < farther; j++) {
+                if (s[j] === '(') paren++;
+                else if (s[j] === ')' && --paren === 0) { stop = j; break; }
+              }
             }
             if (stop > 0) {
               const raw = s.slice(after + 1, stop).trim();
@@ -309,7 +317,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
         const next = s[i + n], before = i > 0 ? s[i - 1] : undefined;
         // A mark opens when text follows it; before punctuation, only when it does not hang on a word (find*, x).
         // (A word of an alphabet, that is: Chinese has no spaces to set a mark apart, 这是**「引号」**文字, ①**#1**.)
-        const hangs = isPunct(next) && isWordChar(s, i - 1) && before!.charCodeAt(0) < 0x2000;
+        const hangs = isPunct(next) && isWordChar(s, i - 1) && alphabetic(before!.charCodeAt(0));
         const opens = !isSpace(next) && !hangs && !(c === '_' && isWordChar(s, i - 1));
         if (opens && (c !== '~' || n === 2)) {
           const use = c === '~' ? 2 : n >= 3 ? 3 : n;
@@ -343,7 +351,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
 
 const RULE = /^ {0,3}([-*_])( *\1){2,} *$/;
 const FENCE = /^( *)(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
-const FRONT = /^(["']?[A-Za-z_][\w .-]*["']?\s*:(\s|$)|#)/;
+const FRONT = /^([^\s#>|*`-][^\n]*?:(\s|$)|#)/;
 const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const TABLE_RULE = /^ *\|?( *:?-+:? *\|)* *:?-+:? *\|? *$/;
@@ -470,8 +478,8 @@ export function parse(lines: string[]): Block[] {
       for (let k = 1; k < lines.length && k < 400; k++) {
         if (/^(---|\.\.\.)\s*$/.test(lines[k])) { if (keys > 0) stop = k; break; }
         if (lines[k][0] !== '#' && FRONT.test(lines[k])) keys++;
-        // Every line of it is data: a key, a comment, a list entry, or more of the value above.
-        if (lines[k].trim() !== '' && !FRONT.test(lines[k]) && !/^(\s|- |[\]}])/.test(lines[k])) break;
+        // What starts it, and what stands after an empty line, is data: a key, a comment, a list entry, an indented value.
+        if ((k === 1 || lines[k - 1].trim() === '') && lines[k].trim() !== '' && !FRONT.test(lines[k]) && !/^(\s|- |[\]}])/.test(lines[k])) break;
       }
       if (stop > 1) {
         const b = block('code', 0, 0, 0);
