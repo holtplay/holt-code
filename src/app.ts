@@ -1656,10 +1656,14 @@ export class App {
   /** Let go of the tab in hand; it stays where it is, in view. */
   private dropTab(): void {
     if (this.drag !== 'tab') return;
-    if (this.carrying) this.tabReveal = true;
+    const carried = this.carrying;
     this.drag = null;
     this.carrying = false;
     this.carryOn = false;
+    if (carried) {
+      this.tabReveal = true;
+      this.hoverTabAt(this.mx, this.my);   // the tabs are in other places now
+    }
   }
 
   /** Where the left edge of the tab in hand is drawn: under the pointer, within the strip. */
@@ -2069,17 +2073,13 @@ export class App {
         this.pick = -1;
         this.recents = this.host.recent();   // another window may have opened a folder meanwhile
       }
-      this.mx = this.my = -1;
+      if (this.drag !== 'tab') this.mx = this.my = -1;   // a tab in hand stays where the pointer was last
       return;
     }
 
     if (kind === POINTER_UP) {
       if (button !== 0 && this.drag) return;   // another button's release: what the main one holds stays held
-      if (this.drag === 'tab') {
-        this.dropTab();
-        this.layout();
-        this.hoverTabAt(x, y);
-      }
+      this.dropTab();
       this.drag = null;
       return;
     }
