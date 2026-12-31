@@ -667,8 +667,8 @@ export interface Run {
   /** The block it is of, and the cell of a table (row * columns + column, else -1; MARK for the mark of an item). */
   block: number;
   cell: number;
-  /** It starts a line that the file broke on purpose. */
-  brk: boolean;
+  /** What was left out before it where its line starts: 0 nothing, 1 a space, more: that many breaks less one. */
+  brk: number;
 }
 export const MARK = -2;
 /** A place in the text of a page: a run by its number, and a character of it. */
@@ -723,17 +723,22 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
   interface Piece { text: string; w: number; face: number; span: Span; off: number; space: boolean }
   let line: Piece[] = [];
   let used = 0;
-  let broke = false;
+  let broke = 0, before = 0;
   const lineH = F.lineH(base);
   const faceOf = (sp: Span): number => (sp.code ? F_CODE : base >= F_H1 ? base : sp.bold || base === F_BOLD ? F_BOLD : sp.italic ? F_ITALIC : F_BODY);
   const pad = Math.round(F.unit * 4);   // room at each side of inline code
 
   const end = (): void => {
-    while (line.length && line[line.length - 1].space) used -= line.pop()!.w;
+    while (line.length && line[line.length - 1].space) { used -= line.pop()!.w; if (broke === 0) broke = 1; }
     let px = x + (align === 1 ? Math.max(0, (width - used) / 2) : align === 2 ? Math.max(0, width - used) : 0);
     px = Math.round(px);
     let last: Run | null = null;
     let lastSpan: Span | null = null;
+    // What this line's first run is told of was left out before the line; what was just taken off its end is for the next.
+    const carried = before;
+    before = broke;
+    broke = 0;
+    let first = true;
     for (const p of line) {
       const sp = p.span;
       const h = F.lineH(p.face);
@@ -742,8 +747,8 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
         last.w += p.w;
       } else {
         if (lastSpan !== sp) px += (lastSpan && lastSpan.code ? pad : 0) + (sp.code ? pad : 0);   // room at each side of inline code
-        last = { x: px, y, w: p.w, h: lineH, face: p.face, kind: sp.link ? K_LINK : sp.code ? K_CODE : kind, text: p.text, link: sp.link, line: sp.line, col: sp.col < 0 ? -1 : sp.col + p.off, seq: page.runs.length, block, cell, brk: broke };
-        broke = false;
+        last = { x: px, y, w: p.w, h: lineH, face: p.face, kind: sp.link ? K_LINK : sp.code ? K_CODE : kind, text: p.text, link: sp.link, line: sp.line, col: sp.col < 0 ? -1 : sp.col + p.off, seq: page.runs.length, block, cell, brk: first ? carried : 0 };
+        first = false;
         page.runs.push(last);
         if (sp.code) page.boxes.push({ x: px - pad, y: y + Math.round((lineH - h) / 2) - Math.round(F.unit), w: 0, h: h + Math.round(F.unit * 2), kind: B_INLINE });
         lastSpan = sp;
@@ -765,7 +770,13 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
   let codeOpen: Span | null = null;
   for (const sp of spans) {
     const face = faceOf(sp);
-    if (sp.text === '\n' && sp.col < 0 && !sp.code) { end(); broke = true; continue; }
+    if (sp.text === '\n' && sp.col < 0 && !sp.code) {
+      // One break more for each line that the file left empty.
+      const empty = line.length === 0, had = before;
+      end();
+      before = empty && had >= 2 ? had + 1 : 2;
+      continue;
+    }
     const t = sp.text;
     let i = 0;
     while (i < t.length) {
@@ -785,7 +796,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
       let text = t.slice(i, j);
       let w = widthOf(F, face, text);
       const extra = sp.code && codeOpen !== sp ? pad * 2 : 0;
-      if (space && line.length === 0 && !sp.code) { i = j; continue; }   // a line does not start with a space
+      if (space && line.length === 0 && !sp.code) { if (before === 0) before = 1; i = j; continue; }   // a line does not start with a space
       if (!space && used + w + extra > width && line.length > 0) end();
       // A word wider than the line is cut where the line ends.
       while (!space && w + extra > width && text.length > 1) {
@@ -867,7 +878,7 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
         page.boxes.push({ x: mx + Math.round(u * 4), y: y + Math.round((bodyH - side) / 2), w: side, h: side, kind: b.task ? B_BOX_DONE : B_BOX });
       } else {
         const mw = widthOf(F, F_BODY, b.marker);
-        page.runs.push({ x: b.marker === '•' ? mx + Math.round(u * 8) : left - mw - Math.round(u * 6), y, w: mw, h: bodyH, face: F_BODY, kind: K_DIM, text: b.marker, link: '', line: -1, col: -1, seq: page.runs.length, block: bi, cell: MARK, brk: false });
+        page.runs.push({ x: b.marker === '•' ? mx + Math.round(u * 8) : left - mw - Math.round(u * 6), y, w: mw, h: bodyH, face: F_BODY, kind: K_DIM, text: b.marker, link: '', line: -1, col: -1, seq: page.runs.length, block: bi, cell: MARK, brk: 0 });
       }
       y = b.spans.length ? flow(page, F, b.spans, left, y, w, F_BODY, b.task === 1 ? K_DIM : K_TEXT, bi) : y + bodyH;
     } else if (b.kind === 'rule') {
@@ -896,7 +907,7 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
           if (cp === 9) {
             // A tab goes to the next stop, four cells apart. It is a run of its own, so that it can be picked up.
             const to = 4 - (used % 4);
-            page.runs.push({ x: px, y, w: to * codeW, h: codeH, face: F_CODE, kind: K_TOKEN, text: '\t', link: '', line: at, col: col0 < 0 ? -1 : col0 + k, seq: page.runs.length, block: bi, cell: -1, brk: false });
+            page.runs.push({ x: px, y, w: to * codeW, h: codeH, face: F_CODE, kind: K_TOKEN, text: '\t', link: '', line: at, col: col0 < 0 ? -1 : col0 + k, seq: page.runs.length, block: bi, cell: -1, brk: 0 });
             px += to * codeW; used += to; k++; run = null;
             continue;
           }
@@ -910,7 +921,7 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
           // A space goes with what is before it, whatever kind it is: nothing of it is drawn.
           if (run && (run.kind === kind || cp === 32)) { run.text += text.slice(k, k + n); run.w += a; }
           else {
-            run = { x: px, y, w: a, h: codeH, face: F_CODE, kind: cp === 32 ? K_TOKEN : kind, text: text.slice(k, k + n), link: '', line: at, col: col0 < 0 ? -1 : col0 + k, seq: page.runs.length, block: bi, cell: -1, brk: false };
+            run = { x: px, y, w: a, h: codeH, face: F_CODE, kind: cp === 32 ? K_TOKEN : kind, text: text.slice(k, k + n), link: '', line: at, col: col0 < 0 ? -1 : col0 + k, seq: page.runs.length, block: bi, cell: -1, brk: 0 };
             page.runs.push(run);
           }
           px += a; used += cellsOf; k += n;
@@ -994,8 +1005,11 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
   return page;
 }
 
-/** The place in the text nearest a point of the page: on the line the point is in or nearest to, the nearest character. */
-export function spotAt(page: Page, F: Faces, px: number, py: number): Spot | null {
+/**
+ * The place in the text nearest a point of the page: on the line the point is in or nearest to, the nearest edge of
+ * a character; with `under`, the start of the character the point is on.
+ */
+export function spotAt(page: Page, F: Faces, px: number, py: number, under = false): Spot | null {
   const runs = page.runs;
   if (runs.length === 0) return null;
   // The last line that starts at or above the point; the one after it when that is nearer.
@@ -1015,14 +1029,14 @@ export function spotAt(page: Page, F: Faces, px: number, py: number): Spot | nul
   }
   if (px <= best.x) return { seq: best.seq, off: 0 };
   if (px >= best.x + best.w) return { seq: best.seq, off: best.text.length };
-  if (best.text === '\t') return { seq: best.seq, off: px - best.x < best.w / 2 ? 0 : 1 };
+  if (best.text === '\t') return { seq: best.seq, off: under || px - best.x < best.w / 2 ? 0 : 1 };
   let x = best.x;
   const t = best.text;
   for (let i = 0; i < t.length; ) {
     const cp = t.codePointAt(i)!;
     const n = cp > 0xffff ? 2 : 1;
     const a = cp >= 32 ? F.advance(best.face, cp) : 0;
-    if (px < x + a / 2) return { seq: best.seq, off: i };
+    if (px < x + (under ? a : a / 2)) return { seq: best.seq, off: i };
     x += a;
     i += n;
   }
@@ -1064,21 +1078,26 @@ export function textBetween(page: Page, blocks: Block[], from: Spot, to: Spot): 
   let p: Run | null = null;
   for (let i = from.seq; i <= to.seq && i < R.length; i++) {
     const r = R[i];
-    const piece = r.text.slice(i === from.seq ? from.off : 0, i === to.seq ? to.off : r.text.length);
+    let piece = r.text.slice(i === from.seq ? from.off : 0, i === to.seq ? to.off : r.text.length);
+    // A list inside a list stands in from it.
+    if (r.cell === MARK && blocks[r.block] && (i > from.seq || from.off === 0)) piece = '  '.repeat(Math.max(0, blocks[r.block].depth - 1)) + piece;
     if (p) {
       const kind = blocks[r.block] ? blocks[r.block].kind : 'para';
-      if (p.block !== r.block) out += kind === 'item' && blocks[p.block] && blocks[p.block].kind === 'item' ? '\n' : '\n\n';
+      if (p.block !== r.block) {
+        out += kind === 'item' && blocks[p.block] && blocks[p.block].kind === 'item' ? '\n' : '\n\n';
+        if (r.cell > 0 && kind === 'table') out += '\t'.repeat(r.cell % Math.max(1, blocks[r.block].align.length));
+      }
       else if (kind === 'code') out += r.line === p.line ? '' : '\n'.repeat(Math.max(1, r.line - p.line));
       else {
         const columns = kind === 'table' ? Math.max(1, blocks[r.block].align.length) : 1;
         if (p.cell === MARK) out += ' ';
-        else if (p.cell !== r.cell) out += Math.floor(p.cell / columns) !== Math.floor(r.cell / columns) ? '\n' : '\t';
-        else if (p.y !== r.y) {
-          // A folded line: the space it was folded at is put back, where the writing has spaces.
-          const before = p.text.codePointAt(p.text.length - 1) ?? 32, after = r.text.codePointAt(0) ?? 32;
-          const cut = p.col >= 0 && r.line === p.line && r.col === p.col + p.text.length;   // a word too long for a line
-          out += r.brk ? '\n' : cut || breaksAnywhere(before) || breaksAnywhere(after) ? '' : ' ';
+        else if (p.cell !== r.cell) {
+          // A cell with nothing in it has no run: each one passed over is still a column.
+          const rows = Math.floor(r.cell / columns) - Math.floor(p.cell / columns);
+          out += rows > 0 ? '\n'.repeat(rows) + '\t'.repeat(r.cell % columns) : '\t'.repeat(Math.max(1, r.cell - p.cell));
         }
+        // A folded line: what the fold left out is put back, a space or the breaks the file has.
+        else if (p.y !== r.y) out += r.brk >= 2 ? '\n'.repeat(r.brk - 1) : r.brk === 1 ? ' ' : '';
       }
     }
     out += piece;

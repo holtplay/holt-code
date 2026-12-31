@@ -301,6 +301,10 @@ export class App {
   private pageB: Spot | null = null;
   /** The link under a press, followed when the press is let go where it was. */
   private pressLink = '';
+  /** Where the press was, and whether the pointer has left it: a hand is not still, and a press is not a drag. */
+  private pressX = 0;
+  private pressY = 0;
+  private pressMoved = false;
   private pageOf: Document | null = null;
   private pageKey = '';
   private hoverLink = '';
@@ -1232,9 +1236,9 @@ export class App {
   }
 
   /** The place in the page's text nearest a point of the window. */
-  private spotOf(x: number, y: number): Spot | null {
+  private spotOf(x: number, y: number, under = false): Spot | null {
     if (!this.page || !this.pageFaces) return null;
-    return spotAt(this.page, this.pageFaces, x - this.pageX() + this.scrollX, y - this.codeTop + this.scrollY);
+    return spotAt(this.page, this.pageFaces, x - this.pageX() + this.scrollX, y - this.codeTop + this.scrollY, under);
   }
 
   /** The run of the page under a point. */
@@ -2403,7 +2407,7 @@ export class App {
       if (button !== 0 && this.drag) return;   // another button's release: what the main one holds stays held
       this.dropTab();
       // A press on a link that was let go where it was follows it; one that was dragged selected text.
-      const link = this.drag === 'page' && !this.pageSelection() ? this.pressLink : '';
+      const link = this.drag === 'page' && !this.pressMoved ? this.pressLink : '';
       this.pressLink = '';
       this.drag = null;
       if (link) { this.follow(link); this.clampScroll(); }
@@ -2466,7 +2470,8 @@ export class App {
         if (y < this.codeTop) this.scrollY -= this.lineH;
         else if (y > this.h) this.scrollY += this.lineH;
         this.clampScroll();
-        this.pageB = this.spotOf(x, y) ?? this.pageB;
+        if (Math.abs(x - this.pressX) + Math.abs(y - this.pressY) > this.px(4)) this.pressMoved = true;
+        if (this.pressMoved) this.pageB = this.spotOf(x, y) ?? this.pageB;
       }
       this.clampScroll();
       return;
@@ -2546,7 +2551,8 @@ export class App {
       this.pressLink = '';
       if (clicks >= 2) {
         // Twice takes the word, three times the paragraph.
-        const ends = clicks >= 3 ? blockAround(page, at) : run ? wordAround(page, at) : null;
+        const on = this.spotOf(x, y, true) ?? at;
+        const ends = clicks >= 3 ? blockAround(page, at) : run ? wordAround(page, on) : null;
         if (ends) { this.pageA = ends[0]; this.pageB = ends[1]; }
       } else {
         if ((mods & MOD_SHIFT) !== 0 && this.pageA) this.pageB = at;
@@ -2554,6 +2560,9 @@ export class App {
           this.pageA = this.pageB = at;
           this.pressLink = run ? run.link : '';
         }
+        this.pressX = x;
+        this.pressY = y;
+        this.pressMoved = (mods & MOD_SHIFT) !== 0;
         this.drag = 'page';
       }
       return;
