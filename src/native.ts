@@ -130,10 +130,18 @@ function start(layer: number, width: number, height: number, scale: number): Gam
 }
 
 let lastMs = 0;
+let frameFailed = false;
 function frame(game: Game, timeMs: number): void {
   const dt = lastMs === 0 ? 16.7 : Math.min(100, timeMs - lastMs);
   lastMs = timeMs;
-  game.step(timeMs, dt);
+  try {
+    game.step(timeMs, dt);
+  } catch (e) {
+    // A frame that fails leaves the window empty; say why, once.
+    if (!frameFailed) console.error('frame failed: ' + (e instanceof Error ? e.stack ?? e.message : String(e)));
+    frameFailed = true;
+    throw e;
+  }
 }
 
 function openPath(path: string): void {

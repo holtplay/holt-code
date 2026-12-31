@@ -63,14 +63,20 @@ jobs:
       - name: Real windows
         continue-on-error: true
         run: |
-          build/holt-code "$PWD" &
+          build/holt-code "$PWD" > build/win-0.log 2>&1 &
+          first=$!
           sleep 4
-          build/holt-code --window 1 &
+          build/holt-code --window 1 > build/win-1.log 2>&1 &
           sleep 1
-          build/holt-code --window 2 "$PWD/docs/screenshot.png" &
+          build/holt-code --window 2 "$PWD/docs/screenshot.png" > build/win-2.log 2>&1 &
           sleep 6
           screencapture -x build/shots/windows.png
+          # What the first window is doing, in case it shows nothing.
+          sample "$first" 1 -file build/win-0.sample > /dev/null 2>&1 || true
+          head -60 build/win-0.sample || true
           pkill -x holt-code || true
+          sleep 1
+          tail -n 20 build/win-*.log || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
