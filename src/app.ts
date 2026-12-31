@@ -70,6 +70,8 @@ export const CMD_GO_TO_LINE = 20;
 export const CMD_TOGGLE_WRAP = 22;
 export const CMD_TOGGLE_PREVIEW = 26;
 export const CMD_GO_TO_SYMBOL = 27;
+export const CMD_FIND_CASE = 28;
+export const CMD_FIND_WORD = 29;
 
 // The faces of a Markdown page (markdown.ts F_*), as fonts of the atlas: body, bold, italic, code, three sizes of heading.
 const FONT_MD = 5, FONT_MD_BOLD = 6, FONT_MD_ITALIC = 7, FONT_MD_H1 = 8, FONT_MD_H2 = 9, FONT_MD_H3 = 10;
@@ -299,6 +301,11 @@ export class App {
 
   private findOpen = false;
   private findQuery = '';
+  /** Find tells capitals from small letters; find takes only whole words. */
+  private findCase = false;
+  private findWord = false;
+  /** Which of the two is under the pointer: 1 capitals, 2 whole words, 0 neither. */
+  private hoverFind = 0;
   private matches: Pos[] = [];
   private matchIndex = -1;
 
@@ -440,6 +447,16 @@ export class App {
   /** Whether long lines are folded to the width of the pane. */
   get wrapping(): boolean {
     return this.wrap;
+  }
+
+  /** How find matches: 1 when capitals count, 2 when only whole words do, 3 for both. */
+  get findOptions(): number {
+    return (this.findCase ? 1 : 0) + (this.findWord ? 2 : 0);
+  }
+
+  /** What find looks for and how: a tab's current match holds only while this stays the same. */
+  private findKey(): string {
+    return String(this.findOptions) + this.findQuery;
   }
 
   setWrap(on: boolean): void {
@@ -785,7 +802,7 @@ export class App {
     t.selB = this.selB;
     t.pictureZoom = this.pictureZoom;
     t.matchAt = this.matchIndex;
-    t.matchFor = this.findQuery;
+    t.matchFor = this.findKey();
   }
 
   /** Bring a tab to the front, as it was left; its file is read again when it changed meanwhile. */
@@ -813,7 +830,7 @@ export class App {
     this.updateTitle();
     if (this.doc.isText) {
       this.search(false);
-      if (t.matchFor === this.findQuery && t.matchAt < this.matches.length) this.matchIndex = t.matchAt;
+      if (t.matchFor === this.findKey() && t.matchAt < this.matches.length) this.matchIndex = t.matchAt;
     } else {
       // Find waits, out of sight, for the next tab with text.
       this.matches = [];
@@ -997,11 +1014,23 @@ export class App {
     this.matches = [];
     this.matchIndex = -1;
     const doc = this.doc;
-    const q = fold(this.findQuery);
+    const exact = this.findCase, whole = this.findWord;
+    const q = exact ? this.findQuery : fold(this.findQuery);
     if (!this.findOpen || !doc || !doc.isText || q.length === 0) return;
+    const n = q.length;
+    // A whole word: where the text sought starts or ends with a letter, no letter stands against it there.
+    const wordStart = whole && isWordCode(q.charCodeAt(0)), wordEnd = whole && isWordCode(q.charCodeAt(n - 1));
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
-      const line = fold(doc.lines[i]);
-      for (let at = line.indexOf(q); at >= 0 && this.matches.length < 20000; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
+      const line = exact ? doc.lines[i] : fold(doc.lines[i]);
+      let at = line.indexOf(q);
+      while (at >= 0 && this.matches.length < 20000) {
+        if ((wordStart && at > 0 && isWordCode(line.charCodeAt(at - 1))) || (wordEnd && at + n < line.length && isWordCode(line.charCodeAt(at + n)))) {
+          at = line.indexOf(q, at + 1);
+          continue;
+        }
+        this.matches.push({ line: i, col: at });
+        at = line.indexOf(q, at + n);
+      }
     }
     if (jump && this.matches.length > 0) {
       // Start from the first match at or below the top of the view, so typing does not throw the reader far away.
@@ -1124,6 +1153,13 @@ export class App {
     const right = this.findOpen ? this.findField().x - this.px(8) : this.w - this.px(10);
     if (right - side < this.codeX + this.px(60)) return null;   // no room for it in a very narrow pane
     return { x: right - side, y: this.tabH + Math.round((this.barH - side) / 2), w: side, h: side };
+  }
+
+  /** One of find's two choices, at the right end of its field: 1 capitals, then 2 whole words. */
+  private findChoice(which: number): Box {
+    const f = this.findField();
+    const side = this.px(20);
+    return { x: f.x + f.w - this.px(4) - (3 - which) * side - (2 - which) * this.px(2), y: f.y + Math.round((f.h - side) / 2), w: side, h: side };
   }
 
   private findField(): { x: number; y: number; w: number; h: number } {
@@ -2032,6 +2068,7 @@ export class App {
     if (line > 0) this.showLine(line);
     if (!search || !this.doc || !this.doc.isText) return;
     this.findQuery = q;
+    this.findCase = this.findWord = false;   // the search of the project matched as find does without its choices
     this.findOpen = true;
     this.focus = 'code';
     this.search(false);
@@ -2648,9 +2685,29 @@ export class App {
       const count = this.findQuery ? `${this.matchIndex + 1}/${this.matches.length}` : '';
       const countW = count ? B.measure(FONT_UI, count) + this.px(10) : 0;
       const fy = this.uiTop(f.y, f.h, FONT_UI);
-      if (active && !this.palette) this.field(B, FONT_UI, this.findQuery, f.x + this.px(9), fy, f.x + f.w - countW - this.px(8), f.y + this.px(6), f.h - this.px(12));
-      else B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, f.x + f.w - countW - this.px(8));
-      if (count) B.text(FONT_UI, count, f.x + f.w - countW, fy, this.matches.length ? C.dim : C.bad);
+      const first = this.findChoice(1);
+      const textEnd = first.x - countW - this.px(4);
+      if (active && !this.palette) this.field(B, FONT_UI, this.findQuery, f.x + this.px(9), fy, textEnd, f.y + this.px(6), f.h - this.px(12));
+      else B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, textEnd);
+      if (count) B.text(FONT_UI, count, first.x - countW, fy, this.matches.length ? C.dim : C.bad);
+      // The two choices: letters as they are written, and whole words (the letters with a line that ends them).
+      for (let which = 1; which <= 2; which++) {
+        const b = which === 1 ? first : this.findChoice(2);
+        const on = which === 1 ? this.findCase : this.findWord;
+        const label = which === 1 ? 'Aa' : 'ab';
+        if (on) B.rect(b.x, b.y, b.w, b.h, C.accent, 0.3, this.px(4));
+        else if (this.hoverFind === which) B.rect(b.x, b.y, b.w, b.h, C.hover, 0.16, this.px(4));
+        const color = on || this.hoverFind === which ? C.bright : C.dim;
+        const tw = B.measure(FONT_UI, label);
+        const tx = b.x + Math.round((b.w - tw) / 2);
+        B.text(FONT_UI, label, tx, this.uiTop(b.y, b.h, FONT_UI) - (which === 2 ? this.px(1) : 0), color);
+        if (which === 2) {
+          const ly = b.y + b.h - this.px(4), one = Math.max(1, this.px(1));
+          B.rect(tx - one, ly, tw + one * 2, one, color);
+          B.rect(tx - one, ly - this.px(2), one, this.px(2), color);
+          B.rect(tx + tw, ly - this.px(2), one, this.px(2), color);
+        }
+      }
     }
 
     const v = this.codeBarV();
@@ -2704,6 +2761,7 @@ export class App {
       this.hoverHead = false;
       this.hoverTab = -1;
       this.hoverEye = false;
+      this.hoverFind = 0;
       this.hoverLink = '';
       this.menuPick = -1;
       if (!this.tree.root) {
@@ -2795,12 +2853,14 @@ export class App {
       if (!this.tree.root) this.pick = this.welcomeRowAt(x, y);
       this.hoverHead = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.headBox(), x, y);
       this.hoverEye = this.inRect(this.eyeBox(), x, y);
+      const finding = this.findOpen && !!this.doc && this.doc.isText;
+      this.hoverFind = !finding ? 0 : this.inRect(this.findChoice(1), x, y) ? 1 : this.inRect(this.findChoice(2), x, y) ? 2 : 0;
       const run = this.overDivider(x) ? null : this.runAt(x, y);
       const pic = run || this.overDivider(x) ? null : this.pictureAt(x, y);
       this.hoverLink = run ? run.link : pic ? pic.link : '';
       let cursor = 0;
       if (this.overDivider(x)) cursor = 2;
-      else if (this.hoverLink || this.hoverEye) cursor = 1;
+      else if (this.hoverLink || this.hoverEye || this.hoverFind) cursor = 1;
       else if (this.hoverButton || this.hoverHead || (!this.tree.root && this.pick >= 0)) cursor = 1;
       else if (this.inCode(x, y) && !this.inRect(this.codeBarV(), x, y, this.px(4)) && !this.inRect(this.codeBarH(), x, y, this.px(4))) cursor = 3;
       this.host.setCursor(cursor);
@@ -2838,7 +2898,12 @@ export class App {
     }
     if (this.overDivider(x)) { this.drag = 'divider'; return; }
     if (this.sideVisible && this.inRect(this.headBox(), x, y)) { this.openSwitcher(); return; }
-    if (this.findOpen && this.doc && this.doc.isText && this.inRect(this.findField(), x, y)) { this.focus = 'find'; return; }
+    if (this.findOpen && this.doc && this.doc.isText && this.inRect(this.findField(), x, y)) {
+      if (this.inRect(this.findChoice(1), x, y)) this.command(CMD_FIND_CASE);
+      else if (this.inRect(this.findChoice(2), x, y)) this.command(CMD_FIND_WORD);
+      else this.focus = 'find';
+      return;
+    }
     if (this.inRect(this.eyeBox(), x, y)) { this.setPreview(!this.preview); return; }
     const tb = this.treeBar();
     if (this.sideVisible && this.inRect(tb, x, y, this.px(4))) { this.drag = 'treeBar'; this.dragOffset = y - tb!.y; return; }
@@ -3161,6 +3226,10 @@ export class App {
       if (picked && !picked.includes('\n')) this.findQuery = picked;
       this.findOpen = true;
       this.focus = 'find';
+      this.search(true);
+    } else if (id === CMD_FIND_CASE || id === CMD_FIND_WORD) {
+      if (id === CMD_FIND_CASE) this.findCase = !this.findCase;
+      else this.findWord = !this.findWord;
       this.search(true);
     } else if ((id === CMD_FIND_NEXT || id === CMD_FIND_PREVIOUS) && this.findOpen) {
       this.stepMatch(id === CMD_FIND_NEXT ? 1 : -1);

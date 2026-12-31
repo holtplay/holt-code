@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_GO_TO_SYMBOL, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_GO_TO_SYMBOL, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_CASE, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_FIND_WORD, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -98,6 +98,8 @@ function opened(folder: string): void {
 type Look = 'auto' | 'light' | 'dark';
 const choiceFile = join(stateDir, 'view');
 let wrapLines = false;
+/** How find matches, as the menu shows it checked (App.findOptions). */
+let findChoices = 0;
 let pages = false;
 let look: Look = 'auto';
 function readChoices(): void {
@@ -318,6 +320,7 @@ function run(startPath: string): void {
     { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭标签页', key: 'w', id: CMD_CLOSE }, { title: '关闭窗口', key: 'W', id: CMD_CLOSE_WINDOW }] },
     { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
       null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
+      { title: '区分大小写', id: CMD_FIND_CASE, checked: (findChoices & 1) !== 0 }, { title: '全字匹配', id: CMD_FIND_WORD, checked: (findChoices & 2) !== 0 },
       null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
     ] },
     { title: '前往', items: [
@@ -360,6 +363,11 @@ function run(startPath: string): void {
     if (app.previewOn !== pages) {
       pages = app.previewOn;
       writeChoices();
+      w.setMenus(menus());
+    }
+    // So are find's two choices (in its field), and opening a hit of the project's search clears them.
+    if (app.findOptions !== findChoices) {
+      findChoices = app.findOptions;
       w.setMenus(menus());
     }
   };
