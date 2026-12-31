@@ -1197,6 +1197,9 @@ export class App {
     const key = `${width} ${this.atlas.fonts[FONT_MD].px} ${this.atlas.fonts[FONT_CODE].px}`;
     if (this.page && this.pageOf === doc && this.pageKey === key) return;
     const top = this.page && this.pageOf === doc ? lineOfY(this.page, this.scrollY) : -1;
+    // What is selected is kept by where it is in the file, when the page is the same file set anew.
+    const same = this.page !== null && this.pageOf === doc;
+    const keptA = same ? this.sourceOf(this.pageA) : null, keptB = same ? this.sourceOf(this.pageB) : null;
     const fonts = this.atlas.fonts;
     const faces: Faces = {
       unit: this.s * this.zoom,
@@ -1230,6 +1233,27 @@ export class App {
       if (at) at.push(r); else this.pageLines.set(r.line, [r]);
     }
     if (top >= 0) this.scrollY = Math.round(yOfLine(this.page, top));
+    const a = keptA ? this.spotFor(keptA) : null, b = keptB ? this.spotFor(keptB) : null;
+    if (a && b) { this.pageA = a; this.pageB = b; }
+  }
+
+  /** Where in the file a place of the page is, when it is in text the file has as it is. */
+  private sourceOf(at: Spot | null): Pos | null {
+    const r = at && this.page ? this.page.reading[at.seq] : null;
+    return r && at && r.col >= 0 && r.line >= 0 ? { line: r.line, col: r.col + at.off } : null;
+  }
+
+  /** The place of the page that shows a place of the file. */
+  private spotFor(at: Pos): Spot | null {
+    const runs = this.pageLines.get(at.line);
+    if (!runs) return null;
+    let found: Spot | null = null;
+    for (const r of runs) {
+      if (at.col < r.col || at.col > r.col + r.text.length) continue;
+      found = { seq: r.seq, off: at.col - r.col };
+      if (at.col < r.col + r.text.length) break;   // inside it, not only at its end
+    }
+    return found;
   }
 
   private dropPageSelection(): void {

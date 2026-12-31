@@ -686,6 +686,11 @@ export interface Spot { seq: number; off: number }
 export interface Box { x: number; y: number; w: number; h: number; kind: number }
 /** A picture on the page: where it is, and where a press on it goes. */
 export interface Pic { x: number; y: number; w: number; h: number; src: string; link: string }
+/**
+ * A part of the page where a press belongs to particular text: the cell of a table (to the runs of `cell` in
+ * `block`), or a line a picture made tall (line >= 0: to the text that stands at that y).
+ */
+export interface Area { x: number; y: number; w: number; h: number; block: number; cell: number; line: number }
 /** The size of a picture in points, or null when it cannot be shown (then its description stands for it). */
 export type Sizer = (src: string) => { w: number; h: number } | null;
 
@@ -705,6 +710,7 @@ export interface Page {
   reading: Run[];
   boxes: Box[];
   pictures: Pic[];
+  areas: Area[];
   height: number;
   /** How far to the right anything reaches: more than the width asked for when a table could not be made to fit. */
   width: number;
@@ -766,6 +772,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
     for (const p of line) if (p.tall > high) high = p.tall;
     const top = y;
     y += high - lineH;
+    if (high > lineH) page.areas.push({ x, y: top, w: width, h: high - lineH, block, cell, line: y });
     let last: Run | null = null;
     let lastSpan: Span | null = null;
     // What this line's first run is told of was left out before the line; what was just taken off its end is for the next.
@@ -887,7 +894,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
 
 /** Set the blocks of a file as a page `width` wide. `tokens` colours the lines of a code block. */
 export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens, lineCount: number, sizeOf?: Sizer): Page {
-  const page: Page = { runs: [], reading: [], boxes: [], pictures: [], height: 0, width: 0, lines: [], ys: [] };
+  const page: Page = { runs: [], reading: [], boxes: [], pictures: [], areas: [], height: 0, width: 0, lines: [], ys: [] };
   sizer = sizeOf ?? null;
   const u = F.unit;
   const bodyH = F.lineH(F_BODY);
@@ -1047,6 +1054,10 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
           cx += widths[c] + pad * 2 + line;
         }
         y = bottom + Math.round(u * 7);
+        for (let c = 0, ax = x0 + line; c < n; c++) {
+          page.areas.push({ x: ax, y: rowTop, w: widths[c] + pad * 2, h: y - rowTop, block: bi, cell: r * n + c, line: -1 });
+          ax += widths[c] + pad * 2 + line;
+        }
         if (headBox) headBox.h = y - rowTop;
         page.boxes.push({ x: x0, y, w: tw, h: line, kind: B_LINE });
         y += line;
@@ -1079,8 +1090,21 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
  * a character; with `under`, the start of the character the point is on.
  */
 export function spotAt(page: Page, F: Faces, px: number, py: number, under = false): Spot | null {
-  const runs = page.runs;
+  let runs = page.runs;
   if (runs.length === 0) return null;
+  // On a line a picture made tall, the text is at its foot. In the cell of a table, only what the cell holds.
+  for (const a of page.areas) {
+    if (a.line >= 0 && px >= a.x && px < a.x + a.w && py >= a.y && py < a.y + a.h) { py = a.line; break; }
+  }
+  for (const a of page.areas) {
+    if (a.line >= 0 || px < a.x || px >= a.x + a.w || py < a.y || py >= a.y + a.h) continue;
+    let from = 0, to = runs.length;
+    while (from < to) { const mid = (from + to) >> 1; if (runs[mid].y < a.y) from = mid + 1; else to = mid; }
+    const own: Run[] = [];
+    for (let i = from; i < runs.length && runs[i].y < a.y + a.h; i++) if (runs[i].block === a.block && runs[i].cell === a.cell) own.push(runs[i]);
+    if (own.length > 0) runs = own;
+    break;
+  }
   // The last line that starts at or above the point; the one after it when that is nearer.
   let lo = 0, hi = runs.length;
   while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y <= py) lo = mid + 1; else hi = mid; }
