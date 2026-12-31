@@ -2,6 +2,7 @@
 
 import type { Scene } from '@holtjs/stage';
 import { Document, FileTree, isDirectory, parentOf, type TreeNode } from './files.ts';
+import { ICON_CHEVRON, ICON_FOLDER, ICON_FOLDER_OPEN, iconFor } from './icons.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
@@ -15,6 +16,12 @@ export interface HostApp {
   readImage(path: string): Picture | null;
   /** 0 arrow, 1 pointing hand, 2 left-right resize, 3 text. */
   setCursor(kind: number): void;
+  /** Folders that were open before, the latest first. */
+  recent(): string[];
+  /** This folder is now the one the window shows. */
+  opened(folder: string): void;
+  /** The user's home folder, shown as ~ in paths. */
+  home: string;
 }
 
 export const POINTER_MOVE = 0;
@@ -34,6 +41,7 @@ export const CMD_TOGGLE_SIDEBAR = 6;
 export const CMD_FIND = 7;
 export const CMD_FIND_NEXT = 8;
 export const CMD_FIND_PREVIOUS = 9;
+export const CMD_SWITCH_PROJECT = 13;
 
 const C = {
   side: 0x161b22,
@@ -51,6 +59,8 @@ const C = {
   folder: 0xd0d7de,
   match: 0xe3b341,
   field: 0x0d1117,
+  panel: 0x1c2128,
+  panelEdge: 0x363d47,
 };
 
 const TOKEN_COLOR: number[] = [];
@@ -71,6 +81,8 @@ const TAB = 4;
 
 interface Pos { line: number; col: number }
 
+interface Box { x: number; y: number; w: number; h: number }
+
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select';
 
 export class App {
@@ -80,6 +92,7 @@ export class App {
   private readonly codeL: Layer;
   private readonly gutterL: Layer;
   private readonly chrome: Layer;
+  private readonly over: Layer;
   private readonly pictureView: PictureView;
   private pictureZoom = 1;
 
@@ -98,6 +111,13 @@ export class App {
   private scrollY = 0;
   private focus: 'tree' | 'code' | 'find' = 'tree';
   private dropping = false;
+
+  private recents: string[] = [];
+  /** The list of other projects, opened from the header of the tree. */
+  private switcher = false;
+  /** Highlighted row of the list on the welcome screen or in the switcher; -1 for none. */
+  private pick = -1;
+  private hoverHead = false;
 
   private findOpen = false;
   private findQuery = '';
@@ -131,6 +151,8 @@ export class App {
     this.codeL = new Layer(scene, atlas, 1);
     this.gutterL = new Layer(scene, atlas, 2);
     this.chrome = new Layer(scene, atlas, 3);
+    this.over = new Layer(scene, atlas, 4);
+    this.recents = host.recent();
     this.pictureView = new PictureView(scene, this.codeL);
     this.w = w;
     this.h = h;
@@ -145,6 +167,7 @@ export class App {
 
   private applyFonts(): void {
     this.atlas.reset();
+    this.atlas.iconSize = this.px(16);
     this.atlas.setFont(FONT_UI, 1, this.px(13));
     this.atlas.setFont(FONT_UI_BOLD, 2, this.px(11));
     this.atlas.setFont(FONT_CODE, 0, Math.round(13 * this.zoom * this.s));
@@ -169,8 +192,13 @@ export class App {
   openPath(path: string): void {
     let clean = path;
     while (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1);
+    this.switcher = false;
+    this.pick = -1;
+    this.hoverHead = false;
     if (isDirectory(clean)) {
       this.tree.open(clean);
+      this.host.opened(clean);
+      this.recents = this.host.recent();
       this.doc = null;
       this.treeScroll = 0;
       this.treeCursor = -1;
@@ -187,7 +215,12 @@ export class App {
       return;
     }
     const folder = parentOf(clean);
-    if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) this.tree.open(folder);
+    if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) {
+      this.tree.open(folder);
+      this.treeScroll = 0;
+      this.host.opened(folder);
+      this.recents = this.host.recent();
+    }
     this.openFile(clean);
     const row = this.tree.reveal(clean);
     if (row >= 0) {
@@ -349,6 +382,7 @@ export class App {
     this.codeL.begin(this.codeX + this.gutterW, this.codeTop, this.codeViewW(), this.codeViewH());
     this.gutterL.begin(this.codeX, this.codeTop, this.gutterW, this.codeViewH());
     this.chrome.begin(0, 0, w, h);
+    this.over.begin(0, 0, w, h);
     this.pictureView.hide();
 
     if (!this.tree.root) this.drawWelcome();
@@ -358,9 +392,11 @@ export class App {
       else this.drawEmpty();
     }
 
+    if (this.switcher) this.drawSwitcher();
+
     if (this.dropping) {
       const t = this.px(3);
-      const L = this.chrome;
+      const L = this.over;
       L.rect(0, 0, this.w, this.h, C.accent, 0.1);
       L.rect(0, 0, this.w, t, C.accent);
       L.rect(0, this.h - t, this.w, t, C.accent);
@@ -372,6 +408,7 @@ export class App {
     this.codeL.end();
     this.gutterL.end();
     this.chrome.end();
+    this.over.end();
   }
 
   private uiTop(y: number, h: number, font: number): number {
@@ -384,18 +421,115 @@ export class App {
     layer.text(font, s, Math.round(cx - tw / 2), y, color);
   }
 
-  private welcomeButton(): { x: number; y: number; w: number; h: number } {
-    const bw = this.px(132), bh = this.px(40);
-    return { x: Math.round((this.w - bw) / 2), y: Math.round((this.h - bh) / 2), w: bw, h: bh };
+  /** Paths are shown from the home folder: ~/work/site. */
+  private shortPath(path: string): string {
+    const home = this.host.home;
+    if (home && path === home) return '~';
+    return home && path.startsWith(home + '/') ? '~' + path.slice(home.length) : path;
+  }
+
+  /** One project in a list: folder icon, its name, and where it is. */
+  private drawProject(L: Layer, path: string, r: Box, hot: boolean): void {
+    if (hot) L.rect(r.x, r.y + 1, r.w, r.h - 2, C.hover, 0.1, this.px(6));
+    const ty = this.uiTop(r.y, r.h, FONT_UI);
+    const right = r.x + r.w - this.px(12);
+    L.icon(ICON_FOLDER, r.x + this.px(10), r.y + Math.round((r.h - this.atlas.iconSize) / 2), 0x8aa4c0);
+    const slash = path.lastIndexOf('/');
+    const end = L.text(FONT_UI, path.slice(slash + 1) || path, r.x + this.px(36), ty, C.bright, 1, right);
+    if (slash > 0) L.text(FONT_UI, this.shortPath(path.slice(0, slash)), end + this.px(10), ty, C.faint, 1, right);
+  }
+
+  /** The welcome screen: the button, and under it the folders that were open before. */
+  private welcome(): { button: Box; list: Box; rowH: number; rows: string[] } {
+    const rows = this.recents.slice(0, 8);
+    const bw = this.px(132), bh = this.px(40), rowH = this.px(34);
+    const gap = rows.length > 0 ? this.px(28) : 0;
+    const lw = Math.min(this.px(460), this.w - this.px(48));
+    const top = Math.round((this.h - bh - gap - rows.length * rowH) / 2);
+    return {
+      button: { x: Math.round((this.w - bw) / 2), y: top, w: bw, h: bh },
+      list: { x: Math.round((this.w - lw) / 2), y: top + bh + gap, w: lw, h: rows.length * rowH },
+      rowH, rows,
+    };
+  }
+
+  private welcomeRowAt(x: number, y: number): number {
+    const v = this.welcome();
+    return this.inRect(v.list, x, y) ? Math.floor((y - v.list.y) / v.rowH) : -1;
   }
 
   private drawWelcome(): void {
     const L = this.chrome;
-    const cx = this.w / 2;
-    const b = this.welcomeButton();
+    const v = this.welcome();
+    const b = v.button;
     L.rect(0, 0, this.w, this.h, C.code);
     L.rect(b.x, b.y, b.w, b.h, this.hoverButton ? 0x388bfd : C.accent, 1, this.px(8));
-    this.centered(L, FONT_UI, '打开…', cx, this.uiTop(b.y, b.h, FONT_UI), 0xffffff);
+    this.centered(L, FONT_UI, '打开…', this.w / 2, this.uiTop(b.y, b.h, FONT_UI), 0xffffff);
+    for (let i = 0; i < v.rows.length; i++) {
+      this.drawProject(L, v.rows[i], { x: v.list.x, y: v.list.y + i * v.rowH, w: v.list.w, h: v.rowH }, i === this.pick);
+    }
+  }
+
+  // ---- switching to another project ------------------------------------------------------------------------------
+
+  /** The header of the tree: the project's name. Pressing it lists the other projects. */
+  private headBox(): Box {
+    return { x: this.px(6), y: this.px(5), w: this.sideW - this.px(12), h: this.headH - this.px(10) };
+  }
+
+  /** The panel under the header: the other projects, then a row that opens the folder picker. */
+  private switcherBox(): Box & { rows: string[]; rowH: number; pad: number; gap: number } {
+    const here = this.tree.root ? this.tree.root.path : '';
+    const rows = this.recents.filter((p) => p !== here).slice(0, 8);
+    const rowH = this.px(32), pad = this.px(6);
+    const gap = rows.length > 0 ? this.px(9) : 0;
+    return {
+      x: this.px(8), y: this.sideVisible ? this.headH - this.px(2) : this.px(8),
+      w: Math.min(this.px(400), this.w - this.px(16)), h: pad * 2 + rows.length * rowH + gap + rowH,
+      rows, rowH, pad, gap,
+    };
+  }
+
+  /** Row of the switcher under a point: a project, or rows.length for the last row; -1 outside. */
+  private switcherRowAt(x: number, y: number): number {
+    const b = this.switcherBox();
+    if (!this.inRect(b, x, y)) return -1;
+    const n = b.rows.length;
+    const yy = y - b.y - b.pad;
+    if (yy >= n * b.rowH + b.gap) return yy < n * b.rowH + b.gap + b.rowH ? n : -1;
+    return yy >= 0 && yy < n * b.rowH ? Math.floor(yy / b.rowH) : -1;
+  }
+
+  private drawSwitcher(): void {
+    const L = this.over;
+    const b = this.switcherBox();
+    const n = b.rows.length;
+    L.rect(0, 0, this.w, this.h, 0x000000, 0.3);
+    L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
+    L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
+    const x = b.x + b.pad, w = b.w - b.pad * 2;
+    for (let i = 0; i < n; i++) this.drawProject(L, b.rows[i], { x, y: b.y + b.pad + i * b.rowH, w, h: b.rowH }, i === this.pick);
+    let y = b.y + b.pad + n * b.rowH;
+    if (n > 0) L.rect(b.x, y + Math.floor(b.gap / 2), b.w, 1, C.panelEdge);
+    y += b.gap;
+    if (this.pick === n) L.rect(x, y + 1, w, b.rowH - 2, C.hover, 0.1, this.px(6));
+    L.icon(ICON_FOLDER_OPEN, x + this.px(10), y + Math.round((b.rowH - this.atlas.iconSize) / 2), C.dim);
+    L.text(FONT_UI, '打开…', x + this.px(36), this.uiTop(y, b.rowH, FONT_UI), C.text);
+  }
+
+  private openSwitcher(): void {
+    this.recents = this.host.recent();
+    this.switcher = true;
+    this.pick = -1;
+  }
+
+  /** Take a row of the welcome list or of the switcher. */
+  private choose(index: number): void {
+    const rows = this.tree.root ? this.switcherBox().rows : this.welcome().rows;
+    this.switcher = false;
+    if (index < 0) return;
+    if (index < rows.length) this.openPath(rows[index]);
+    else this.host.pickFolder();
   }
 
   private drawEmpty(): void {
@@ -434,13 +568,19 @@ export class App {
       const x = padX + n.depth * indent;
       const ty = this.uiTop(y, this.rowH, FONT_UI);
       if (n.dir) L.text(FONT_UI, n.open ? '▾' : '▸', x, ty, C.faint);
+      const look = iconFor(n.name, n.dir, n.open);
+      L.icon(look.icon, x + this.px(15), y + Math.round((this.rowH - this.atlas.iconSize) / 2), look.color);
       const color = selected ? C.bright : n.dir ? C.folder : n.name.startsWith('.') ? C.dim : C.text;
-      L.text(FONT_UI, n.name, x + this.px(16), ty, color, 1, W);
+      L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, W);
     }
 
     // Header over the rows.
     L.rect(0, 0, W, this.headH, C.side);
-    L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), C.sideHeader, 1, W - padX);
+    const hb = this.headBox();
+    const lit = this.hoverHead || this.switcher;
+    if (lit) L.rect(hb.x, hb.y, hb.w, hb.h, C.hover, this.switcher ? 0.14 : 0.08, this.px(6));
+    const nameEnd = L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), lit ? C.text : C.sideHeader, 1, W - padX - this.px(24));
+    L.icon(ICON_CHEVRON, Math.min(nameEnd + this.px(2), W - padX - this.px(16)), Math.round((this.headH - this.atlas.iconSize) / 2), lit ? C.text : C.faint);
     L.rect(0, this.headH - 1, W, 1, C.line, this.treeScroll > 0 ? 1 : 0);
 
     const bar = this.treeBar();
@@ -668,12 +808,24 @@ export class App {
     if (kind === POINTER_LEAVE) {
       this.hoverRow = -1;
       this.hoverButton = false;
+      this.hoverHead = false;
+      if (!this.tree.root) this.pick = -1;
       this.mx = this.my = -1;
       return;
     }
 
     if (kind === POINTER_UP) {
       this.drag = null;
+      return;
+    }
+
+    if (this.switcher) {
+      // The panel takes every press: on a row it chooses, anywhere else it closes.
+      const at = this.switcherRowAt(x, y);
+      if (kind === POINTER_MOVE) {
+        if (at >= 0) this.pick = at;
+        this.host.setCursor(at >= 0 ? 1 : 0);
+      } else if (button === 0) this.choose(at);
       return;
     }
 
@@ -703,10 +855,12 @@ export class App {
 
     if (kind === POINTER_MOVE) {
       this.hoverRow = this.rowAt(x, y);
-      this.hoverButton = !this.tree.root && this.inRect(this.welcomeButton(), x, y);
+      this.hoverButton = !this.tree.root && this.inRect(this.welcome().button, x, y);
+      if (!this.tree.root) this.pick = this.welcomeRowAt(x, y);
+      this.hoverHead = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.headBox(), x, y);
       let cursor = 0;
       if (this.overDivider(x)) cursor = 2;
-      else if (this.hoverButton) cursor = 1;
+      else if (this.hoverButton || this.hoverHead || (!this.tree.root && this.pick >= 0)) cursor = 1;
       else if (this.inCode(x, y) && !this.inRect(this.codeBarV(), x, y, this.px(4)) && !this.inRect(this.codeBarH(), x, y, this.px(4))) cursor = 3;
       this.host.setCursor(cursor);
       return;
@@ -715,10 +869,12 @@ export class App {
     // POINTER_DOWN
     if (button !== 0) return;
     if (!this.tree.root) {
-      if (this.inRect(this.welcomeButton(), x, y)) this.host.pickFolder();
+      if (this.inRect(this.welcome().button, x, y)) this.host.pickFolder();
+      else this.choose(this.welcomeRowAt(x, y));
       return;
     }
     if (this.overDivider(x)) { this.drag = 'divider'; return; }
+    if (this.sideVisible && this.inRect(this.headBox(), x, y)) { this.openSwitcher(); return; }
     if (this.findOpen && this.doc && this.inRect(this.findField(), x, y)) { this.focus = 'find'; return; }
     const tb = this.treeBar();
     if (this.sideVisible && this.inRect(tb, x, y, this.px(4))) { this.drag = 'treeBar'; this.dragOffset = y - tb!.y; return; }
@@ -790,6 +946,14 @@ export class App {
       }
       return;
     }
+    if (this.switcher || !this.tree.root) {
+      const count = this.tree.root ? this.switcherBox().rows.length + 1 : this.welcome().rows.length;
+      if (name === 'Escape') this.switcher = false;
+      else if (name === 'ArrowDown' && count > 0) this.pick = Math.min(count - 1, this.pick + 1);
+      else if (name === 'ArrowUp' && count > 0) this.pick = Math.max(0, this.pick - 1);
+      else if (name === 'Enter' && this.pick >= 0) this.choose(this.pick);
+      return;
+    }
     if (!this.doc && this.tree.root && this.sideVisible) this.focus = 'tree';
     if (this.focus === 'find') {
       if (name === 'Escape') this.closeFind();
@@ -853,6 +1017,12 @@ export class App {
   }
 
   command(id: number): void {
+    if (id === CMD_SWITCH_PROJECT) {
+      if (this.switcher) this.switcher = false;
+      else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }
+      return;
+    }
+    if (this.switcher) return;
     if ((id === CMD_ZOOM_IN || id === CMD_ZOOM_OUT || id === CMD_ZOOM_RESET) && this.doc && this.doc.picture) {
       if (id === CMD_ZOOM_IN) this.pictureZoom = Math.min(32, this.pictureZoom * 1.25);
       else if (id === CMD_ZOOM_OUT) this.pictureZoom = Math.max(0.05, this.pictureZoom / 1.25);
