@@ -2,7 +2,7 @@
 
 import type { Scene } from '@holtjs/stage';
 import { Document, FileTree, isDirectory, parentOf, type TreeNode } from './files.ts';
-import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer } from './paint.ts';
+import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
 } from './syntax.ts';
@@ -11,6 +11,8 @@ export interface HostApp {
   setTitle(title: string): void;
   pickFolder(): void;
   copy(text: string): void;
+  /** Decode an image file, or null when it is not one. */
+  readImage(path: string): Picture | null;
   /** 0 arrow, 1 pointing hand, 2 left-right resize, 3 text. */
   setCursor(kind: number): void;
 }
@@ -78,6 +80,8 @@ export class App {
   private readonly codeL: Layer;
   private readonly gutterL: Layer;
   private readonly chrome: Layer;
+  private readonly pictureView: PictureView;
+  private pictureZoom = 1;
 
   private w = 1;
   private h = 1;
@@ -127,6 +131,7 @@ export class App {
     this.codeL = new Layer(scene, atlas, 1);
     this.gutterL = new Layer(scene, atlas, 2);
     this.chrome = new Layer(scene, atlas, 3);
+    this.pictureView = new PictureView(scene, this.codeL);
     this.w = w;
     this.h = h;
     this.s = scale;
@@ -192,12 +197,13 @@ export class App {
   }
 
   private openFile(path: string): void {
-    this.doc = Document.open(path);
+    this.doc = Document.open(path, (p) => this.host.readImage(p));
+    this.pictureZoom = 1;
     this.scrollX = 0;
     this.scrollY = 0;
     this.selA = this.selB = null;
     this.updateTitle();
-    if (this.doc.notice) this.closeFind();
+    if (!this.doc.isText) this.closeFind();
     else this.search(false);
   }
 
@@ -215,7 +221,7 @@ export class App {
     // Columns must stay those of the original text, so only fold case where folding keeps the length.
     const fold = (t: string) => { const low = t.toLowerCase(); return low.length === t.length ? low : t; };
     const q = fold(this.findQuery);
-    if (!this.findOpen || !doc || doc.notice || q.length === 0) return;
+    if (!this.findOpen || !doc || !doc.isText || q.length === 0) return;
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
       const line = fold(doc.lines[i]);
       for (let at = line.indexOf(q); at >= 0; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
@@ -291,7 +297,7 @@ export class App {
     this.codeX = this.tree.root && this.sideVisible ? this.sideW : 0;
     this.codeTop = this.doc ? this.barH : 0;
     const digits = Math.max(3, String(this.doc ? this.doc.lines.length : 0).length);
-    this.gutterW = digits * this.cell + this.px(30);
+    this.gutterW = this.doc && this.doc.picture ? 0 : digits * this.cell + this.px(30);
     this.clampScroll();
   }
 
@@ -299,8 +305,26 @@ export class App {
   private treeContentH(): number { return this.tree.rows.length * this.rowH + this.px(12); }
   private codeViewW(): number { return this.w - this.codeX - this.gutterW; }
   private codeViewH(): number { return this.h - this.codeTop; }
-  private codeContentH(): number { return (this.doc ? this.doc.lines.length : 0) * this.lineH + this.codeViewH() - this.lineH * 2; }
-  private codeContentW(): number { return (this.doc ? this.doc.maxColumns : 0) * this.cell + this.px(80); }
+  private codeContentH(): number {
+    const box = this.pictureBox();
+    if (box) return box.h + this.px(48);
+    return (this.doc ? this.doc.lines.length : 0) * this.lineH + this.codeViewH() - this.lineH * 2;
+  }
+  private codeContentW(): number {
+    const box = this.pictureBox();
+    if (box) return box.w + this.px(48);
+    return (this.doc ? this.doc.maxColumns : 0) * this.cell + this.px(80);
+  }
+
+  /** Size of the open picture on screen: its own size (in points) or smaller to fit the pane, times the zoom. */
+  private pictureBox(): { w: number; h: number } | null {
+    const pic = this.doc ? this.doc.picture : null;
+    if (!pic) return null;
+    const pad = this.px(48);
+    const fit = Math.min((this.codeViewW() - pad) / pic.width, (this.codeViewH() - pad) / pic.height);
+    const scale = Math.max(0.01, Math.min(fit, this.s)) * this.pictureZoom;
+    return { w: Math.max(1, Math.round(pic.width * scale)), h: Math.max(1, Math.round(pic.height * scale)) };
+  }
 
   private clampScroll(): void {
     this.treeScroll = Math.max(0, Math.min(this.treeScroll, this.treeContentH() - this.treeViewH()));
@@ -325,6 +349,7 @@ export class App {
     this.codeL.begin(this.codeX + this.gutterW, this.codeTop, this.codeViewW(), this.codeViewH());
     this.gutterL.begin(this.codeX, this.codeTop, this.gutterW, this.codeViewH());
     this.chrome.begin(0, 0, w, h);
+    this.pictureView.hide();
 
     if (!this.tree.root) this.drawWelcome();
     else {
@@ -504,7 +529,14 @@ export class App {
     L.rect(textLeft, this.codeTop, viewW, this.codeViewH(), C.code);
     G.rect(x0, this.codeTop, this.gutterW, this.codeViewH(), C.code);
 
-    if (doc.notice) {
+    const box = this.pictureBox();
+    if (box && doc.picture) {
+      // Centred while it fits; scrolled like text once it is zoomed past the pane.
+      const vw = this.codeViewW(), vh = this.codeViewH();
+      const px0 = box.w + this.px(48) <= vw ? textLeft + (vw - box.w) / 2 : textLeft + this.px(24) - this.scrollX;
+      const py0 = box.h + this.px(48) <= vh ? this.codeTop + (vh - box.h) / 2 : this.codeTop + this.px(24) - this.scrollY;
+      this.pictureView.show(doc.picture, px0, py0, box.w, box.h);
+    } else if (doc.notice) {
       const cx = x0 + (this.w - x0) / 2;
       this.centered(this.chrome, FONT_UI, doc.notice, cx, Math.round(this.h / 2), C.dim);
     } else {
@@ -619,7 +651,7 @@ export class App {
   }
 
   private inCode(x: number, y: number): boolean {
-    return !!this.doc && !this.doc.notice && x >= this.codeX + this.gutterW && y >= this.codeTop;
+    return !!this.doc && this.doc.isText && x >= this.codeX + this.gutterW && y >= this.codeTop;
   }
 
   private posAt(x: number, y: number): Pos {
@@ -821,7 +853,12 @@ export class App {
   }
 
   command(id: number): void {
-    if (id === CMD_ZOOM_IN || id === CMD_ZOOM_OUT || id === CMD_ZOOM_RESET) {
+    if ((id === CMD_ZOOM_IN || id === CMD_ZOOM_OUT || id === CMD_ZOOM_RESET) && this.doc && this.doc.picture) {
+      if (id === CMD_ZOOM_IN) this.pictureZoom = Math.min(32, this.pictureZoom * 1.25);
+      else if (id === CMD_ZOOM_OUT) this.pictureZoom = Math.max(0.05, this.pictureZoom / 1.25);
+      else this.pictureZoom = 1;
+      this.layout();
+    } else if (id === CMD_ZOOM_IN || id === CMD_ZOOM_OUT || id === CMD_ZOOM_RESET) {
       const before = this.lineH || 1;
       if (id === CMD_ZOOM_IN) this.zoom = Math.min(3, this.zoom * 1.1);
       else if (id === CMD_ZOOM_OUT) this.zoom = Math.max(0.6, this.zoom / 1.1);
@@ -834,14 +871,14 @@ export class App {
     } else if (id === CMD_COPY) {
       const text = this.selectedText();
       if (text) this.host.copy(text);
-    } else if (id === CMD_SELECT_ALL && this.doc && !this.doc.notice) {
+    } else if (id === CMD_SELECT_ALL && this.doc && this.doc.isText) {
       const lines = this.doc.lines;
       this.selA = { line: 0, col: 0 };
       this.selB = { line: lines.length - 1, col: lines[lines.length - 1].length };
     } else if (id === CMD_TOGGLE_SIDEBAR) {
       this.sideVisible = !this.sideVisible;
       if (!this.sideVisible && this.focus === 'tree' && this.doc) this.focus = 'code';
-    } else if (id === CMD_FIND && this.doc && !this.doc.notice) {
+    } else if (id === CMD_FIND && this.doc && this.doc.isText) {
       const picked = this.selectedText();
       if (picked && !picked.includes('\n')) this.findQuery = picked;
       this.findOpen = true;

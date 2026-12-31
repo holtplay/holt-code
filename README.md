@@ -8,6 +8,7 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 
 - Opens a folder or a single file (menu, drag and drop, or a path on the command line).
 - File tree with folders that expand and collapse; a draggable divider; the sidebar can be hidden.
+- Image files are shown as pictures (fit to the pane, zoomable).
 - Syntax highlighting, line numbers, text selection and copy, find in file, zoom, scrolling in both directions.
 - Read-only: it never writes to the files it shows.
 

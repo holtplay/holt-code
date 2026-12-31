@@ -19,5 +19,7 @@ shot zoom "$ROOT/src/syntax.ts" --do command=1 --do command=1 --do command=1
 shot no-sidebar "$ROOT/src/paint.ts" --do command=6
 shot find "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=8
 shot drop "$ROOT" --do drop=1
-shot binary "$ROOT/docs/screenshot.png"
+shot image "$ROOT/docs/screenshot.png"
+shot image-zoom "$ROOT/docs/screenshot.png" --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do wheel=300,200
+shot binary "$ROOT/build/holt-code"
 ls -l "$OUT"

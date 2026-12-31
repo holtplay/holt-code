@@ -3,7 +3,7 @@
 import { Game, Scene, WEBGPU } from '@holtjs/stage';
 import '@holtjs/stage/webgpu';
 import { open as openGpu, readPixels, resize as resizeGpu } from 'tsn:gpu';
-import { copyText, createWindow, pickPath, type Window, type WindowEvent } from 'tsn:window';
+import { copyText, createWindow, pickPath, readImage, type Window, type WindowEvent } from 'tsn:window';
 import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 'tsn:text';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -55,6 +55,7 @@ const hostApp: HostApp = {
   setTitle(title) { win?.setTitle(title); },
   pickFolder() { wantPick = true; },   // after the event that asked for it is done
   copy(text) { copyText(text); },
+  readImage(path) { return readImage(path, 4096); },
   setCursor(kind) { win?.setCursor(CURSORS[kind] ?? 'default'); },
 };
 

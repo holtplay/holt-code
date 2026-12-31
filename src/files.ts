@@ -93,6 +93,9 @@ export class FileTree {
 }
 
 const MAX_BYTES = 8 * 1024 * 1024;
+const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|heif|ico|avif)$/i;
+
+export interface Picture { width: number; height: number; pixels: Uint8Array }
 
 export class Document {
   path = '';
@@ -101,6 +104,8 @@ export class Document {
   language: Language = languageFor('');
   /** Shown instead of text when the file cannot be displayed. */
   notice = '';
+  /** The decoded picture when the file is an image. */
+  picture: Picture | null = null;
   /** Longest line, in characters (tabs count as their width). */
   maxColumns = 0;
   bytes = 0;
@@ -108,11 +113,20 @@ export class Document {
   private tokens: number[][] = [];
   private states: number[] = [0];
 
-  static open(path: string): Document {
+  /** Lines of text that can be selected and searched. */
+  get isText(): boolean {
+    return !this.notice && !this.picture;
+  }
+
+  static open(path: string, readImage?: (path: string) => Picture | null): Document {
     const d = new Document();
     d.path = path;
     d.name = basename(path);
     d.language = languageFor(d.name);
+    if (readImage && IMAGE_NAME.test(d.name)) {
+      d.picture = readImage(path);
+      if (d.picture) return d;
+    }
     let buf;
     try {
       const st = statSync(path);
