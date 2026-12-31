@@ -54,7 +54,7 @@ shot page "$ROOT/scripts/sample.md" --do preview=1
 shot page-end "$ROOT/scripts/sample.md" --do preview=1 --do key=End
 shot page-find "$ROOT/scripts/sample.md" --do preview=1 --do command=7 --do type=item
 shot page-readme "$ROOT/README.md" --do preview=1
-shot page-narrow "$ROOT/scripts/sample.md" --do preview=1 --do resize=1300,1520 --do wheel=0,900
+shot page-narrow "$ROOT/scripts/sample.md" --size 1300x1520 --do preview=1 --do wheel=0,900
 shot page-source "$ROOT/scripts/sample.md" --do move=2330,106
 shot light-page "$ROOT/scripts/sample.md" --do look=light --do preview=1
 shot light-page-end "$ROOT/scripts/sample.md" --do look=light --do preview=1 --do key=End
