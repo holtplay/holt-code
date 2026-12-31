@@ -370,3 +370,79 @@ export class PictureView {
     if (this.image) this.image.setVisible(false);
   }
 }
+
+/**
+ * The pictures of a page, each a stage image while it is in view. begin() a frame, show() the ones in view, end()
+ * it: what was not shown is hidden and its texture let go.
+ */
+export class PicturePool {
+  private readonly scene: Scene;
+  private readonly layer: Layer;
+  private readonly images: any[] = [];
+  private readonly keys: string[] = [];        // the texture each image has now
+  private live: { picture: Picture; key: string; used: boolean }[] = [];
+  private count = 0;
+  private serial = 0;
+  private blank = '';
+
+  constructor(scene: Scene, layer: Layer) {
+    this.scene = scene;
+    this.layer = layer;
+  }
+
+  begin(): void {
+    this.count = 0;
+    for (const e of this.live) e.used = false;
+  }
+
+  show(picture: Picture, x: number, y: number, w: number, h: number): void {
+    let entry = null;
+    for (const e of this.live) if (e.picture === picture) entry = e;
+    if (!entry) {
+      entry = { picture, key: `pagepicture${++this.serial}`, used: true };
+      this.scene.textures.addImage(entry.key, { width: picture.width, height: picture.height, data: picture.pixels } as any, { premultiplyAlpha: false });
+      this.live.push(entry);
+    }
+    entry.used = true;
+    const i = this.count++;
+    if (i >= this.images.length) {
+      const image = this.scene.add.image(0, 0, entry.key).setOrigin(0, 0);
+      this.layer.attach(image);
+      this.images.push(image);
+      this.keys.push(entry.key);
+    } else if (this.keys[i] !== entry.key) {
+      this.images[i].setTexture(entry.key);
+      this.keys[i] = entry.key;
+    }
+    const image = this.images[i];
+    image.setPosition(Math.round(x), Math.round(y));
+    image.setDisplaySize(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+    image.setVisible(true);
+  }
+
+  end(): void {
+    let gone = false;
+    for (const e of this.live) if (!e.used) gone = true;
+    if (this.count === this.images.length && !gone) return;
+    // An image that is hidden holds no picture: the texture it had may be let go.
+    for (let i = this.count; i < this.images.length; i++) {
+      this.images[i].setVisible(false);
+      if (!gone) continue;
+      if (!this.blank) {
+        this.blank = 'pagepicture0';
+        this.scene.textures.addImage(this.blank, { width: 1, height: 1, data: new Uint8Array(4) } as any, { premultiplyAlpha: false });
+      }
+      if (this.keys[i] !== this.blank) {
+        this.images[i].setTexture(this.blank);
+        this.keys[i] = this.blank;
+      }
+    }
+    if (!gone) return;
+    const kept: { picture: Picture; key: string; used: boolean }[] = [];
+    for (const e of this.live) {
+      if (e.used) kept.push(e);
+      else this.scene.textures.remove(e.key);
+    }
+    this.live = kept;
+  }
+}

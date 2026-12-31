@@ -5,10 +5,10 @@ import { Document, FileTree, ProjectFiles, fold, isDirectory, matchScore, parent
 import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
-  lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Run,
+  lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Pic, type Run,
   MARK, spotAt, compareSpots, wordAround, blockAround, textBetween, type Spot,
 } from './markdown.ts';
-import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
+import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PicturePool, PictureView, type Picture } from './paint.ts';
 import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
   languageFor, tokenizeLine,
@@ -197,6 +197,8 @@ const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
+interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
+
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
 
 export class App {
@@ -209,6 +211,13 @@ export class App {
   private readonly chrome: Layer;
   private readonly over: Layer;
   private readonly pictureView: PictureView;
+  private readonly pagePictures: PicturePool;
+  /** The pictures pages show, by path: their size, and their pixels while they were in view lately. */
+  private readonly pictureFiles = new Map<string, PictureFile>();
+  private readonly pictureList: PictureFile[] = [];
+  /** Where the pictures of the page that is set are, by how the page names them. */
+  private readonly picturePaths = new Map<string, string>();
+  private frames = 0;
   private pictureZoom = 1;
 
   private w = 1;
@@ -335,6 +344,7 @@ export class App {
     this.over = new Layer(scene, atlas, 4);
     this.recents = host.recent();
     this.pictureView = new PictureView(scene, this.codeL);
+    this.pagePictures = new PicturePool(scene, this.codeL);
     this.w = w;
     this.h = h;
     this.s = scale;
@@ -1201,6 +1211,7 @@ export class App {
     if (this.pageOf !== doc) this.pageBlocks = parse(doc.lines);
     this.dropPageSelection();   // its places are of the page that was
     this.pageFaces = faces;
+    this.picturePaths.clear();
     this.page = setPage(this.pageBlocks, width, faces, (lines, lang) => {
       const language = languageFor('x.' + (lang || 'txt'));
       let state = 0;
@@ -1209,7 +1220,7 @@ export class App {
         state = r.state;
         return r.tokens;
       });
-    }, doc.lines.length);
+    }, doc.lines.length, (src) => this.pictureSize(src));
     this.pageOf = doc;
     this.pageKey = key;
     this.pageLines.clear();
@@ -1257,6 +1268,58 @@ export class App {
     return null;
   }
 
+  /** The file of the project that a path written in the open file names, or '' when it names none. */
+  private projectPath(link: string): string {
+    const doc = this.doc, root = this.tree.root;
+    if (!doc || !root) return '';
+    let path = link.replace(/[?#].*$/, '');
+    try { path = decodeURIComponent(path); } catch { /* as written */ }
+    if (!path) return '';
+    const parts = (path.startsWith('/') ? root.path + path : parentOf(doc.path) + '/' + path).split('/');
+    const kept: string[] = [];
+    for (const part of parts) {
+      if (part === '..') kept.pop();
+      else if (part !== '.' && (part !== '' || kept.length === 0)) kept.push(part);
+    }
+    const target = kept.join('/');
+    return (target === root.path || target.startsWith(root.path + '/')) && stampOf(target) !== '' ? target : '';
+  }
+
+  /** The size of a picture a page names, when it is a picture of the project that can be read. */
+  private pictureSize(src: string): { w: number; h: number } | null {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(src) || !/\.(png|jpe?g|gif|webp|bmp|tiff?|heic|heif|ico|avif)([?#].*)?$/i.test(src)) return null;
+    const path = this.projectPath(src);
+    if (!path) return null;
+    const stamp = stampOf(path);
+    let file = this.pictureFiles.get(path);
+    if (!file) {
+      file = { stamp: '', w: 0, h: 0, picture: null, seen: 0, lost: false };
+      this.pictureFiles.set(path, file);
+      this.pictureList.push(file);
+    }
+    if (file.stamp !== stamp) {
+      const picture = this.host.readImage(path);
+      file.stamp = stamp;
+      file.w = picture ? picture.width : 0;
+      file.h = picture ? picture.height : 0;
+      file.picture = picture;
+      file.lost = false;
+      file.seen = this.frames;
+    }
+    if (file.w <= 0 || file.h <= 0) return null;
+    this.picturePaths.set(src, path);
+    return { w: file.w, h: file.h };
+  }
+
+  /** The picture of the page under a point. */
+  private pictureAt(x: number, y: number): Pic | null {
+    const page = this.page;
+    if (!page || !this.previewing || x < this.codeX || y < this.codeTop) return null;
+    const px = x - this.pageX() + this.scrollX, py = y - this.codeTop + this.scrollY;
+    for (const p of page.pictures) if (px >= p.x && px < p.x + p.w && py >= p.y && py < p.y + p.h) return p;
+    return null;
+  }
+
   /** Go where a link of the page leads: a heading of this file, another file of the project, or an address. */
   private follow(link: string): void {
     const doc = this.doc;
@@ -1268,19 +1331,10 @@ export class App {
     }
     if (/^[a-z][a-z0-9+.-]*:/i.test(link)) return;   // no other kind of address is opened
     const hash = link.indexOf('#');
-    let path = (hash >= 0 ? link.slice(0, hash) : link).replace(/\?.*$/, '');
     const anchor = hash >= 0 ? link.slice(hash + 1) : '';
-    try { path = decodeURIComponent(path); } catch { /* as written */ }
-    if (path) {
-      const root = this.tree.root;
-      const parts = (path.startsWith('/') ? (root ? root.path : '') + path : parentOf(doc.path) + '/' + path).split('/');
-      const kept: string[] = [];
-      for (const part of parts) {
-        if (part === '..') kept.pop();
-        else if (part !== '.' && (part !== '' || kept.length === 0)) kept.push(part);
-      }
-      const target = kept.join('/');
-      if (!root || !(target === root.path || target.startsWith(root.path + '/')) || stampOf(target) === '') return;
+    if ((hash >= 0 ? link.slice(0, hash) : link).replace(/\?.*$/, '')) {
+      const target = this.projectPath(link);
+      if (!target) return;
       if (isDirectory(target)) {
         const row = this.tree.reveal(target);
         if (row >= 0) { this.treeCursor = row; this.revealTreeRow(row); }
@@ -1365,6 +1419,8 @@ export class App {
     this.chrome.begin(0, 0, w, h);
     this.over.begin(0, 0, w, h);
     this.pictureView.hide();
+    this.pagePictures.begin();
+    this.frames++;
     if (this.compose && this.taking() !== this.composeIn) this.compose = '';
 
     if (!this.tree.root) this.drawWelcome();
@@ -1388,6 +1444,7 @@ export class App {
       L.rect(this.w - t, t, t, this.h - t * 2, C.accent);
     }
 
+    this.pagePictures.end();
     this.side.end();
     this.codeL.end();
     this.gutterL.end();
@@ -2030,6 +2087,25 @@ export class App {
     const runs = page.runs;
     let lo = 0, hi = runs.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= top) lo = mid + 1; else hi = mid; }
+    for (const p of page.pictures) {
+      if (p.y + p.h < top || p.y > bottom) continue;
+      const file = this.pictureFiles.get(this.picturePaths.get(p.src) ?? '');
+      if (!file) continue;
+      if (!file.picture && !file.lost) {
+        file.picture = this.host.readImage(this.picturePaths.get(p.src)!);
+        file.lost = !file.picture;   // it is not tried again until the file changes
+      }
+      if (!file.picture) continue;
+      file.seen = this.frames;
+      this.pagePictures.show(file.picture, x0 + p.x, y0 + p.y, p.w, p.h);
+    }
+    // The pixels of a dozen pictures are kept; of the rest only the size, and they are read again when they come into view.
+    let held = 0;
+    for (const f of this.pictureList) if (f.picture) held++;
+    for (const f of this.pictureList) {
+      if (held <= 12) break;
+      if (f.picture && f.seen < this.frames) { f.picture = null; held--; }
+    }
     // What is selected lies under everything else of the page, so that the lines through and under words stay seen.
     const picked = this.pageSelection();
     for (let i = Math.max(0, lo - 64); picked && i < runs.length && runs[i].y <= bottom; i++) {
@@ -2489,7 +2565,8 @@ export class App {
       this.hoverHead = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.headBox(), x, y);
       this.hoverEye = this.inRect(this.eyeBox(), x, y);
       const run = this.overDivider(x) ? null : this.runAt(x, y);
-      this.hoverLink = run ? run.link : '';
+      const pic = run || this.overDivider(x) ? null : this.pictureAt(x, y);
+      this.hoverLink = run ? run.link : pic ? pic.link : '';
       let cursor = 0;
       if (this.overDivider(x)) cursor = 2;
       else if (this.hoverLink || this.hoverEye) cursor = 1;
@@ -2562,7 +2639,8 @@ export class App {
         if ((mods & MOD_SHIFT) !== 0 && this.pageA) this.pageB = at;
         else {
           this.pageA = this.pageB = at;
-          this.pressLink = run ? run.link : '';
+          const pic = run ? null : this.pictureAt(x, y);
+          this.pressLink = run ? run.link : pic ? pic.link : '';
         }
         this.pressX = x;
         this.pressY = y;
