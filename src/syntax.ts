@@ -131,7 +131,7 @@ const LANGS: Record<string, Language> = {
     co: 'true false null TRUE FALSE NULL',
   }),
   lua: lang('Lua', 'code', {
-    line: ['--'], block: [['--[[', ']]']], multi: ['[['],
+    line: ['--'],
     kw: 'and break do else elseif end for function goto if in local not or repeat return then until while',
     co: 'true false nil',
   }),
@@ -397,6 +397,17 @@ function tokenizeMarkup(s: string, state: number, lang: Language): LineTokens {
   return { tokens: out, state: inTag ? ST_TAG : 0 };
 }
 
+/**
+ * Lua's long bracket: `[[`, or with equals signs between, `[==[`. Its level (the number of signs) when one
+ * opens at `i`, else -1. It ends at the closing bracket of the same level, on whatever line that is.
+ */
+function luaLong(s: string, i: number): number {
+  if (s.charCodeAt(i) !== 91) return -1;
+  let j = i + 1;
+  while (s.charCodeAt(j) === 61) j++;
+  return s.charCodeAt(j) === 91 && j - i - 1 < 90 ? j - i - 1 : -1;
+}
+
 export function tokenizeLine(s: string, state: number, lang: Language): LineTokens {
   const n = s.length;
   if (lang.mode === 'plain' || n > 20000) return { tokens: n > 0 ? [n, T_PLAIN] : [], state: 0 };
@@ -408,7 +419,17 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
   let i = 0;
 
   // Finish what the previous line left open.
-  if (state >= ST_MULTI && state < ST_FENCE) {
+  const lua = lang.name === 'Lua';
+  if (lua && state >= 1) {
+    // A long string (ST_MULTI and its level) or a long comment (1 and its level).
+    const text = state >= ST_MULTI;
+    const close = ']' + '='.repeat(state - (text ? ST_MULTI : 1)) + ']';
+    const end = s.indexOf(close);
+    if (end < 0) return { tokens: n > 0 ? [n, text ? T_STRING : T_COMMENT] : [], state };
+    i = end + close.length;
+    out.push(i, text ? T_STRING : T_COMMENT);
+    state = 0;
+  } else if (state >= ST_MULTI && state < ST_FENCE) {
     const delim = lang.multi[state - ST_MULTI];
     const end = lang === JS ? templateEnd(s, 0) - 1 : s.indexOf(delim);
     if (end < 0) return { tokens: n > 0 ? [n, T_STRING] : [], state };
@@ -436,6 +457,19 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
       out.push(j, T_PLAIN);
       i = j;
       continue;
+    }
+
+    if (lua && (c === 91 || (c === 45 && s.charCodeAt(i + 1) === 45))) {
+      const from = c === 91 ? i : i + 2;
+      const level = luaLong(s, from);
+      if (level >= 0) {
+        const close = ']' + '='.repeat(level) + ']';
+        const end = s.indexOf(close, from + level + 2);
+        if (end < 0) { out.push(n, c === 91 ? T_STRING : T_COMMENT); return { tokens: out, state: (c === 91 ? ST_MULTI : 1) + level }; }
+        i = end + close.length;
+        out.push(i, c === 91 ? T_STRING : T_COMMENT);
+        continue;
+      }
     }
 
     for (const lc of lang.line) {
