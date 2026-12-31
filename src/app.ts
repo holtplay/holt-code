@@ -266,11 +266,14 @@ export class App {
   /** A tab in hand: where the press was, and whether the pointer has gone far enough from there to carry it. */
   private dragFrom = 0;
   private carrying = false;
+  /** The strip moved under the tab in hand and can move further: it goes on by itself while the pointer rests at its end. */
+  private carryOn = false;
   /** Text the input method is still composing, shown after the field's text; and the field it belongs to. */
   private compose = '';
   private composeIn = '';
   /** Where the caret of the field that takes text was drawn in this frame. */
   private caret: Box | null = null;
+  private caretIn = '';
   private selA: Pos | null = null;
   private selB: Pos | null = null;
 
@@ -855,6 +858,7 @@ export class App {
 
   /** True while the palette still has files to list or read: the host keeps drawing frames until it is false. */
   get busy(): boolean {
+    if (this.held && this.carryOn) return true;   // the strip is moving under the tab in hand
     return !!this.palette && !!this.index && (!this.index.done || this.searching());
   }
 
@@ -923,15 +927,17 @@ export class App {
    * caret. `top` and `height` are the caret's.
    */
   private field(L: Layer, font: number, text: string, x: number, ty: number, limit: number, top: number, height: number): void {
-    let end = L.text(font, text, x, ty, C.bright, 1, limit);
+    const from = L.text(font, text, x, ty, C.bright, 1, limit);
+    let end = from;
     if (this.compose) {
-      const from = end;
-      end = L.text(font, this.compose, end, ty, C.bright, 1, limit);
+      end = L.text(font, this.compose, from, ty, C.bright, 1, limit);
       L.rect(from, top + height, end - from, Math.max(1, this.px(1)), C.dim);
     }
     const w = Math.max(1, this.px(1));
     L.rect(end + 1, top, w, height, C.bright);
-    this.caret = { x: end + 1, y: top, w, h: height };
+    // What the window is told is where the composition starts, so that the candidates stay put while it grows.
+    this.caret = { x: from + 1, y: top, w, h: height };
+    this.caretIn = this.taking();
   }
 
   /** The field that takes text now: '' when none does. */
@@ -944,28 +950,29 @@ export class App {
   /** Where text is being taken (the caret, and which field), or null: the window turns the input method on by it. */
   input(): { field: string; x: number; y: number; w: number; h: number } | null {
     const field = this.taking();
-    return field && this.caret ? { field, ...this.caret } : null;
+    if (!field) return null;
+    // A field that has not been drawn yet has no caret: it still takes text, and says where on the next frame.
+    return this.caret && this.caretIn === field ? { field, ...this.caret } : { field, x: 0, y: 0, w: 0, h: 0 };
   }
 
   /** Text from the input method: finished (`done`), or still being composed and shown after the field's text. */
   text(text: string, done: boolean): void {
     const field = this.taking();
     this.compose = '';
-    if (!field) return;
     let clean = '';
     for (const ch of text) {
       const c = ch.codePointAt(0)!;
       if (c >= 32 && c !== 127 && !(c >= 0xf700 && c <= 0xf8ff)) clean += ch;   // no control keys, no function keys
     }
     if (!done) {
-      this.compose = clean;
-      this.composeIn = field;
+      if (field) {
+        this.compose = clean;
+        this.composeIn = field;
+      }
       return;
     }
-    for (const ch of clean) {
-      if (this.taking() !== field) break;
-      this.key(ch === ' ' ? 'Space' : ch, 0);
-    }
+    // With no field (it closed a moment ago, and the window had not heard yet) these are plain keys, as they were pressed.
+    for (const ch of clean) this.key(ch === ' ' ? 'Space' : ch, 0);
   }
 
   private findField(): { x: number; y: number; w: number; h: number } {
@@ -1102,6 +1109,7 @@ export class App {
   draw(): void {
     this.work();
     this.layout();
+    if (this.held && this.carryOn) this.carryTab(this.mx);
     const { w, h } = this;
     this.side.begin(0, 0, this.codeX, h);
     this.codeL.begin(this.codeX + this.gutterW, this.codeTop, this.codeViewW(), this.codeViewH());
@@ -1109,7 +1117,6 @@ export class App {
     this.chrome.begin(0, 0, w, h);
     this.over.begin(0, 0, w, h);
     this.pictureView.hide();
-    this.caret = null;
     if (this.compose && this.taking() !== this.composeIn) this.compose = '';
 
     if (!this.tree.root) this.drawWelcome();
@@ -1641,29 +1648,51 @@ export class App {
     return out;
   }
 
+  /** Whether a tab is being carried (pressed, and moved far enough). */
+  private get held(): boolean {
+    return this.drag === 'tab' && this.carrying && this.tabAt >= 0;
+  }
+
+  /** Let go of the tab in hand; it stays where it is, in view. */
+  private dropTab(): void {
+    if (this.drag !== 'tab') return;
+    if (this.carrying) this.tabReveal = true;
+    this.drag = null;
+    this.carrying = false;
+    this.carryOn = false;
+  }
+
   /** Where the left edge of the tab in hand is drawn: under the pointer, within the strip. */
   private carriedX(w: number): number {
     return Math.max(this.codeX, Math.min(this.w - w, this.mx - this.dragOffset));
   }
 
-  /** The tab in hand follows the pointer: it takes the place of each neighbour whose middle its own middle passes. */
-  private carryTab(x: number): void {
-    if (!this.carrying && Math.abs(x - this.dragFrom) < this.px(6)) return;
+  /**
+   * The tab in hand follows the pointer along the strip: it takes the place of each neighbour whose middle the
+   * pointer, or its own middle, passes. Either alone falls short at an end of the strip, where the tab is held back.
+   */
+  private carryTab(px: number): void {
+    this.carryOn = false;
+    if (!this.carrying && Math.abs(px - this.dragFrom) < this.px(6)) return;
     this.carrying = true;
     const at = this.tabAt;
     if (at < 0) return;
-    this.tabs[at].kept = true;
+    const x = Math.max(this.codeX, Math.min(this.w, px));   // beyond the strip counts as at its end
     // Near an end of a strip that scrolls, bring the tabs beyond it into reach.
     const edge = this.px(28);
+    const was = this.tabScroll;
     if (x < this.codeX + edge) this.tabScroll -= this.px(14);
     else if (x > this.w - edge) this.tabScroll += this.px(14);
     const boxes = this.tabBoxes();
-    const mid = x - this.dragOffset + boxes[at].w / 2;   // by the pointer, not by where the tab is drawn: at an end of the strip it is held back
+    this.carryOn = this.tabScroll !== was;
+    const mid = x - this.dragOffset + boxes[at].w / 2;
+    const lo = Math.min(x, mid), hi = Math.max(x, mid);
     let to = at;
-    while (to > 0 && mid < boxes[to - 1].x + boxes[to - 1].w / 2) to--;
-    while (to < boxes.length - 1 && mid > boxes[to + 1].x + boxes[to + 1].w / 2) to++;
+    while (to > 0 && lo < boxes[to - 1].x + boxes[to - 1].w / 2) to--;
+    while (to < boxes.length - 1 && hi > boxes[to + 1].x + boxes[to + 1].w / 2) to++;
     if (to === at) return;
     const [tab] = this.tabs.splice(at, 1);
+    tab.kept = true;
     this.tabs.splice(to, 0, tab);
     this.tabAt = to;
   }
@@ -1700,9 +1729,8 @@ export class App {
     let carried = -1;
     for (let i = 0; i < boxes.length; i++) {
       const b = boxes[i];
-      if (b.x + b.w <= x0 || b.x >= this.w) continue;
-      if (this.carrying && i === this.tabAt) carried = i;   // its place stays empty; the tab itself is drawn last
-      else this.drawTab(B, i, b);
+      if (this.held && i === this.tabAt) carried = i;   // its place stays empty; the tab itself is drawn last
+      else if (b.x + b.w > x0 && b.x < this.w) this.drawTab(B, i, b);
     }
     if (carried >= 0) {
       // Above the strip's text, so on the layer over it.
@@ -2046,10 +2074,13 @@ export class App {
     }
 
     if (kind === POINTER_UP) {
-      const tab = this.drag === 'tab';
+      if (button !== 0 && this.drag) return;   // another button's release: what the main one holds stays held
+      if (this.drag === 'tab') {
+        this.dropTab();
+        this.layout();
+        this.hoverTabAt(x, y);
+      }
       this.drag = null;
-      this.carrying = false;
-      if (tab) this.hoverTabAt(x, y);
       return;
     }
     if (kind === POINTER_DOWN && this.drag === 'tab') return;   // another button while a tab is in hand
@@ -2267,6 +2298,7 @@ export class App {
   }
 
   key(name: string, mods: number): void {
+    this.dropTab();
     this.layout();
     if (this.menu) {
       if (name === 'ArrowDown' || name === 'ArrowUp') this.stepMenu(name === 'ArrowDown' ? 1 : -1);
@@ -2362,6 +2394,7 @@ export class App {
   }
 
   command(id: number): void {
+    this.dropTab();
     this.closeMenu();
     if (id === CMD_SWITCH_PROJECT) {
       if (this.switcher) this.closeSwitcher();
