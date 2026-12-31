@@ -496,6 +496,18 @@ function indentOf(s: string): { indent: number; from: number } {
 
 const ACCESS = set('public private protected');
 
+/** The word after `<<` on a line of shell: text follows, up to a line that is that word alone. */
+function hereWord(code: string, line: string): string {
+  let k = code.indexOf('<<');
+  if (k < 0 || code.charCodeAt(k + 2) === 60) return '';
+  k += 2;
+  if (line.charCodeAt(k) === 45) k++;
+  k = skipSpace(line, k);
+  const c = line.charCodeAt(k);
+  if (c === 34 || c === 39 || c === 92) k++;
+  return isStart(line.charCodeAt(k)) ? line.slice(k, wordEnd(line, k)) : '';
+}
+
 /** `public:`, `private slots:`, `out:` — words and a colon, nothing else. */
 function isLabel(s: string, from: number): boolean {
   let k = wordEnd(s, from);
@@ -509,8 +521,21 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
   const out: Sym[] = [];
   const open: Open[] = [];
   let lastCall = -1;
+  let until = '';   // the word that ends the text given to a command after <<, '' outside one
   for (let i = 0; i < code.length; i++) {
     const s = code[i];
+    if (until) {
+      if (lines[i].trim() === until) until = '';
+      continue;
+    }
+    if (sp === SPECS['Shell']) {
+      until = hereWord(s, lines[i]);
+      // Only when that word does end it further down: `1 << n` is arithmetic.
+      let k = i + 1;
+      const last = Math.min(lines.length, i + 3000);
+      while (until && k < last && lines[k].trim() !== until) k++;
+      if (k >= last) until = '';
+    }
     if (s.length > 2000) continue;
     const { indent, from } = indentOf(s);
     if (from >= s.length) continue;

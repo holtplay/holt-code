@@ -214,6 +214,11 @@ function templateEnd(s: string, from: number): number {
         if (d === 123) depth++;
         else if (d === 125) depth--;
         else if (d === 34 || d === 39) k = scanQuoted(s, k + 1, d) - 1;
+        else if (d === 47 && s.charCodeAt(k + 1) === 42) {
+          const e = s.indexOf('*/', k + 2);
+          if (e < 0) return 0;
+          k = e + 1;
+        } else if (d === 47 && s.charCodeAt(k + 1) === 47) return 0;
         else if (d === 47 && regexEnd(s, k) > 0) k = regexEnd(s, k) - 1;
         else if (d === 96) {
           const e = templateEnd(s, k + 1);
@@ -243,9 +248,17 @@ function regexEnd(s: string, i: number): number {
     let b = p;
     while (b > 0 && isWord(s.charCodeAt(b - 1))) b--;
     if (!BEFORE_REGEX.has(s.slice(b, p + 1))) return 0;
-  } else if ('(,=:[!&|?{};+-*%~^'.indexOf(s[p]) < 0 && !(before === 62 && s.charCodeAt(p - 1) === 61)) return 0;
+  } else if (before === 33) {
+    // `!/a/.test(s)` negates; in `a! / b` and `a[0]! / b` the mark belongs to what stands before it.
+    const c = s.charCodeAt(p - 1);
+    if (isWord(c) || c === 41 || c === 93) return 0;
+  } else if ((before === 43 || before === 45) && s.charCodeAt(p - 1) === before) {
+    return 0;   // i++ / n
+  } else if ('(,=:[&|?{;+-*%~^'.indexOf(s[p]) < 0 && !(before === 62 && s.charCodeAt(p - 1) === 61)) return 0;
   let inClass = false;
-  for (let k = i + 1; k < s.length; k++) {
+  // One is never long: a line of slashes that close nothing is not read to its end for each of them.
+  const last = Math.min(s.length, i + 400);
+  for (let k = i + 1; k < last; k++) {
     const c = s.charCodeAt(k);
     if (c === 92) k++;
     else if (c === 91) inClass = true;

@@ -932,7 +932,7 @@ export class App {
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
-    if (this.inPlace() && (!this.doc.isText || this.palette === 'symbols')) this.palette = null;   // the list was of the file as it was
+    if (this.inPlace() && !this.doc.isText) this.palette = null;
     if (this.drag === 'select') this.drag = null;
     if (doc.isText && !this.doc.isText) this.closeFind();
     this.search(false);
@@ -945,6 +945,11 @@ export class App {
     this.scrollX = x;
     this.scrollY = y;
     this.clampScroll();
+    if (this.palette === 'symbols') {
+      // The list was of the file as it was: read it again, and keep what was typed.
+      this.syms = outline(this.doc.lines, this.doc.language, this.doc.name);
+      this.requery();
+    }
     return true;
   }
 
@@ -1643,7 +1648,9 @@ export class App {
       this.lineFrom = this.top();
       this.lineFromX = this.scrollX;
       if (mode === 'symbols') this.syms = outline(doc.lines, doc.language, doc.name);
+      const mark = this.markLine;
       this.requery();
+      this.markLine = mark;   // a line picked out before stays so until something else is shown
       return;
     }
     this.closeSwitcher();
@@ -1671,16 +1678,17 @@ export class App {
    * and how deep it is as `at`.
    */
   private rankSymbols(): void {
-    const q = this.query.toLowerCase();
+    const q = this.query.toLowerCase().replace(/\//g, ' ');
     const syms = this.syms;
     const row = (s: Sym): Hit => ({ path: s.name, line: s.line, col: s.col, text: s.parent >= 0 ? syms[s.parent].name : '', at: s.depth });
     if (q.length === 0) {
       this.hits = syms.map(row);
       this.lineBack();
-      // The last one that starts above the middle of what was in view.
-      const from = Math.floor(this.lineFrom);
+      // The one the view is in: the last that starts no lower than a third down, where a line gone to is put.
+      // At the very top of the file nothing has been passed yet.
+      const from = this.lineFrom <= 0 ? 0 : Math.floor(this.lineFrom) + this.linesInView() / 3 + 1;
       let at = -1;
-      for (let i = 0; i < syms.length && syms[i].line <= from + this.linesInView() / 2; i++) at = i;
+      for (let i = 0; i < syms.length && syms[i].line <= from; i++) at = i;
       this.hitPick = Math.max(0, at);
       this.hitScroll = Math.max(0, this.hitPick - Math.floor(PALETTE_ROWS / 2));
       this.keepHitInView();
@@ -1688,7 +1696,7 @@ export class App {
     }
     const scored: { sym: Sym; score: number }[] = [];
     for (let i = 0; i < syms.length; i++) {
-      const score = matchScore(syms[i].name.toLowerCase(), q);
+      const score = matchScore(syms[i].name.toLowerCase().replace(/\//g, ' '), q);   // a name is no path: a slash only parts its words
       if (score >= 0) scored.push({ sym: syms[i], score });
     }
     scored.sort((a, b) => b.score - a.score || a.sym.line - b.sym.line);
@@ -2864,7 +2872,10 @@ export class App {
         this.hitScroll += dy > 0 ? 1 : -1;
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
         this.hitScroll = Math.max(0, Math.min(most, this.hitScroll));
-        this.hitPick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
+        const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
+        // The row chosen is always in sight, and the file shows what is chosen.
+        if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
+        this.hitPick = pick;
       }
       return;
     }
