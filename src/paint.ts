@@ -213,6 +213,11 @@ export class Layer {
     this.shapes.setColumns(this.rCols);
   }
 
+  /** Put a stage object into this pane: it is clipped with it and drawn above the rectangles. */
+  attach(child: any): void {
+    this.container.add(child);
+  }
+
   /** Start a frame: forget everything and clip to this box (device pixels). */
   begin(x: number, y: number, w: number, h: number): void {
     this.rN = 0;
@@ -309,5 +314,44 @@ export class Layer {
       if (this.glyphs.maxCount < this.gCap) this.glyphs.maxCount = this.gCap;
       this.glyphs.setColumns(this.gCols);
     }
+  }
+}
+
+export interface Picture { width: number; height: number; pixels: Uint8Array }
+
+/** One picture inside a pane, as a stage image. Call show() on the frames it is visible and hide() on the others. */
+export class PictureView {
+  private readonly scene: Scene;
+  private readonly layer: Layer;
+  private image: any = null;
+  private shown: Picture | null = null;
+  private key = '';
+  private serial = 0;
+
+  constructor(scene: Scene, layer: Layer) {
+    this.scene = scene;
+    this.layer = layer;
+  }
+
+  show(picture: Picture, x: number, y: number, w: number, h: number): void {
+    if (picture !== this.shown) {
+      const old = this.key;
+      this.key = `picture${++this.serial}`;
+      this.scene.textures.addImage(this.key, { width: picture.width, height: picture.height, data: picture.pixels } as any, { premultiplyAlpha: false });
+      if (this.image) this.image.setTexture(this.key);
+      else {
+        this.image = this.scene.add.image(0, 0, this.key).setOrigin(0, 0);
+        this.layer.attach(this.image);
+      }
+      if (old) this.scene.textures.remove(old);
+      this.shown = picture;
+    }
+    this.image.setPosition(Math.round(x), Math.round(y));
+    this.image.setDisplaySize(Math.max(1, Math.round(w)), Math.max(1, Math.round(h)));
+    this.image.setVisible(true);
+  }
+
+  hide(): void {
+    if (this.image) this.image.setVisible(false);
   }
 }

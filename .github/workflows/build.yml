@@ -56,6 +56,17 @@ jobs:
         run: scripts/snapshots.sh
       - name: Bundle
         run: scripts/bundle.sh
+      - name: Real windows
+        continue-on-error: true
+        run: |
+          build/holt-code "$PWD" &
+          sleep 4
+          build/holt-code --window 1 &
+          sleep 1
+          build/holt-code --window 2 "$PWD/docs/screenshot.png" &
+          sleep 6
+          screencapture -x build/shots/windows.png
+          pkill -x holt-code || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
