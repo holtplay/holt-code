@@ -224,7 +224,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
             else if (name === 'img') {
               const alt = /\balt\s*=\s*"([^"]*)"/.exec(body) || /\balt\s*=\s*'([^']*)'/.exec(body);
               const to = /\bsrc\s*=\s*"([^"]*)"/.exec(body) || /\bsrc\s*=\s*'([^']*)'/.exec(body);
-              const wide = /\bwidth\s*=\s*["']?(\d{1,5})(?:px)?["']?(?:\s|$)/.exec(body);
+              const wide = /\bwidth\s*=\s*["']?(\d{1,5})(?:px)?["']?(?:\s|\/|$)/.exec(body);
               // The description stands for the picture where it cannot be shown; with none, its name does.
               const says = alt && alt[1] ? alt[1] : to ? to[1].replace(/[?#].*$/, '').split('/').pop() || '' : '';
               if (says) push(says, -1, { ...st, link: st.link || (to ? to[1] : ''), image: to ? to[1] : '', pic: to ? ++pics : 0, picW: wide ? Number(wide[1]) : 0 }, false, false);
@@ -297,7 +297,8 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
             flush(i);
             const before = out.length;
             // A picture inside a link (a badge) leads where the link leads.
-            const inside: Style = c === '!' ? { ...st, link: st.link || to, image: to, pic: ++pics } : { ...st, link: to || st.link };
+            // (A picture named inside the description of another is part of that description.)
+            const inside: Style = c !== '!' ? { ...st, link: to || st.link } : st.pic > 0 ? st : { ...st, link: st.link || to, image: to, pic: ++pics };
             walk(open + 1, close, inside);
             // A picture with no description still shows that it is there.
             if (c === '!' && out.length === before) push(to.split('/').pop() || to, -1, inside, false, false);
@@ -730,6 +731,7 @@ function breaksAnywhere(cp: number): boolean {
 }
 
 let sizer: Sizer | null = null;   // of the page being set
+let firstDrop = 0;                // how far below its top the text of the first line of what was set last stands
 
 /** How large a picture is set: as large as it is or was asked to be, and no wider than there is room. */
 function pictureSize(sp: Span, F: Faces, room: number): { w: number; h: number } | null {
@@ -750,6 +752,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
   let line: Piece[] = [];
   let used = 0;
   let broke = 0, before = 0;
+  firstDrop = -1;
   const lineH = F.lineH(base);
   const faceOf = (sp: Span): number => (sp.code ? F_CODE : base >= F_H1 ? base : sp.bold || base === F_BOLD ? F_BOLD : sp.italic ? F_ITALIC : F_BODY);
   const pad = Math.round(F.unit * 4);   // room at each side of inline code
@@ -799,6 +802,8 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
       if (sp.strike) page.boxes.push({ x: px - p.w, y: y + Math.round(lineH / 2), w: p.w, h: Math.max(1, Math.round(F.unit)), kind: B_STRIKE });
       if (sp.link) page.boxes.push({ x: px - p.w, y: y + Math.round(lineH / 2 + F.lineH(p.face) * 0.36), w: p.w, h: Math.max(1, Math.round(F.unit)), kind: B_UNDER });
     }
+    if (first && carried > before) before = carried;   // a line of pictures has no text to tell it to
+    if (firstDrop < 0) firstDrop = high - lineH;
     y += lineH;
     line = [];
     used = 0;
@@ -876,6 +881,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
     if (!sp.code) codeOpen = null;
   }
   if (line.length > 0) end();
+  if (firstDrop < 0) firstDrop = 0;
   return y;
 }
 
@@ -932,7 +938,13 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
         const mw = widthOf(F, F_BODY, b.marker);
         page.runs.push({ x: b.marker === '•' ? mx + Math.round(u * 8) : left - mw - Math.round(u * 6), y, w: mw, h: bodyH, face: F_BODY, kind: K_DIM, text: b.marker, link: '', line: -1, col: -1, seq: page.runs.length, block: bi, cell: MARK, brk: 0 });
       }
+      const marks = page.runs.length - 1, boxes = page.boxes.length - 1;
       y = b.spans.length ? flow(page, F, b.spans, left, y, w, F_BODY, b.task === 1 ? K_DIM : K_TEXT, bi) : y + bodyH;
+      // Its mark stands beside the text of its first line, which a picture may have put lower.
+      if (b.spans.length && firstDrop > 0) {
+        if (b.task >= 0) page.boxes[boxes].y += firstDrop;
+        else page.runs[marks].y += firstDrop;
+      }
     } else if (b.kind === 'rule') {
       y += Math.round(bodyH * 0.4);
       page.boxes.push({ x: left, y, w, h: Math.max(2, Math.round(u * 2)), kind: B_RULE });

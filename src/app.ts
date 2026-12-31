@@ -197,7 +197,7 @@ const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
-interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number }
+interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
 
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
 
@@ -1293,7 +1293,7 @@ export class App {
     const stamp = stampOf(path);
     let file = this.pictureFiles.get(path);
     if (!file) {
-      file = { stamp: '', w: 0, h: 0, picture: null, seen: 0 };
+      file = { stamp: '', w: 0, h: 0, picture: null, seen: 0, lost: false };
       this.pictureFiles.set(path, file);
       this.pictureList.push(file);
     }
@@ -1303,6 +1303,7 @@ export class App {
       file.w = picture ? picture.width : 0;
       file.h = picture ? picture.height : 0;
       file.picture = picture;
+      file.lost = false;
       file.seen = this.frames;
     }
     if (file.w <= 0 || file.h <= 0) return null;
@@ -2090,7 +2091,10 @@ export class App {
       if (p.y + p.h < top || p.y > bottom) continue;
       const file = this.pictureFiles.get(this.picturePaths.get(p.src) ?? '');
       if (!file) continue;
-      if (!file.picture) file.picture = this.host.readImage(this.picturePaths.get(p.src)!);
+      if (!file.picture && !file.lost) {
+        file.picture = this.host.readImage(this.picturePaths.get(p.src)!);
+        file.lost = !file.picture;   // it is not tried again until the file changes
+      }
       if (!file.picture) continue;
       file.seen = this.frames;
       this.pagePictures.show(file.picture, x0 + p.x, y0 + p.y, p.w, p.h);
