@@ -7,6 +7,7 @@ import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type 
 import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
 } from './syntax.ts';
+import { TAB, WrapMap, rowOfCol, type Rows } from './wrap.ts';
 
 export interface HostApp {
   setTitle(title: string): void;
@@ -56,43 +57,72 @@ export const CMD_SEARCH = 17;
 export const CMD_NEXT_TAB = 18;
 export const CMD_PREVIOUS_TAB = 19;
 export const CMD_GO_TO_LINE = 20;
+export const CMD_TOGGLE_WRAP = 22;
 
-const C = {
-  side: 0x161b22,
-  sideHeader: 0x8b949e,
-  code: 0x0d1117,
-  bar: 0x11161d,
-  strip: 0x090c10,
-  line: 0x21262d,
-  text: 0xc9d1d9,
-  dim: 0x8b949e,
-  faint: 0x6e7681,
-  bright: 0xf0f6fc,
-  accent: 0x2f81f7,
+interface Theme {
+  side: number; sideHeader: number; code: number; bar: number; strip: number; line: number;
+  text: number; dim: number; faint: number; bright: number;
+  accent: number; accentHot: number;
+  /** Laid over a surface at a low alpha to light it up; also the colour of text that is set back a little. */
+  hover: number;
+  selection: number; folder: number; folderIcon: number; match: number; bad: number;
+  /** How strongly a match of find is marked: the current one, and the others. */
+  matchOn: number; matchOff: number;
+  /** File icons are coloured for a dark surface; on a light one each is this much of itself. */
+  iconTone: number;
+  field: number; panel: number; panelEdge: number;
+  /** How dark the window gets behind a panel. */
+  scrim: number;
+  tokens: number[];
+}
+
+function tokenColors(text: number, by: Record<number, number>): number[] {
+  const out: number[] = [];
+  out[0] = text;
+  for (const k of Object.keys(by)) out[Number(k)] = by[Number(k)];
+  return out;
+}
+
+const DARK: Theme = {
+  side: 0x161b22, sideHeader: 0x8b949e, code: 0x0d1117, bar: 0x11161d, strip: 0x090c10, line: 0x21262d,
+  text: 0xc9d1d9, dim: 0x8b949e, faint: 0x6e7681, bright: 0xf0f6fc,
+  accent: 0x2f81f7, accentHot: 0x388bfd,
   hover: 0xb1bac4,
-  selection: 0x264f78,
-  folder: 0xd0d7de,
-  match: 0xe3b341,
-  field: 0x0d1117,
-  panel: 0x1c2128,
-  panelEdge: 0x363d47,
+  selection: 0x264f78, folder: 0xd0d7de, folderIcon: 0x8aa4c0, match: 0xe3b341, bad: 0xf85149,
+  field: 0x0d1117, panel: 0x1c2128, panelEdge: 0x363d47,
+  scrim: 0.3, matchOn: 0.6, matchOff: 0.22, iconTone: 1,
+  tokens: tokenColors(0xc9d1d9, {
+    [T_KEYWORD]: 0xff7b72, [T_STRING]: 0xa5d6ff, [T_COMMENT]: 0x8b949e, [T_NUMBER]: 0x79c0ff, [T_TYPE]: 0xffa657,
+    [T_FUNCTION]: 0xd2a8ff, [T_CONSTANT]: 0x79c0ff, [T_PUNCT]: 0xc9d1d9, [T_PROPERTY]: 0x7ee787, [T_HEADING]: 0x58a6ff,
+    [T_TAG]: 0x7ee787,
+  }),
 };
 
-const TOKEN_COLOR: number[] = [];
-TOKEN_COLOR[0] = C.text;
-TOKEN_COLOR[T_KEYWORD] = 0xff7b72;
-TOKEN_COLOR[T_STRING] = 0xa5d6ff;
-TOKEN_COLOR[T_COMMENT] = 0x8b949e;
-TOKEN_COLOR[T_NUMBER] = 0x79c0ff;
-TOKEN_COLOR[T_TYPE] = 0xffa657;
-TOKEN_COLOR[T_FUNCTION] = 0xd2a8ff;
-TOKEN_COLOR[T_CONSTANT] = 0x79c0ff;
-TOKEN_COLOR[T_PUNCT] = 0xc9d1d9;
-TOKEN_COLOR[T_PROPERTY] = 0x7ee787;
-TOKEN_COLOR[T_HEADING] = 0x58a6ff;
-TOKEN_COLOR[T_TAG] = 0x7ee787;
+const LIGHT: Theme = {
+  side: 0xf6f8fa, sideHeader: 0x57606a, code: 0xffffff, bar: 0xffffff, strip: 0xeef1f4, line: 0xd8dee4,
+  text: 0x24292f, dim: 0x57606a, faint: 0x6e7781, bright: 0x0d1117,
+  accent: 0x0969da, accentHot: 0x0550ae,
+  hover: 0x2f363d,
+  selection: 0xb6d7ff, folder: 0x32383f, folderIcon: 0x5a84b4, match: 0xf2b200, bad: 0xcf222e,
+  field: 0xffffff, panel: 0xffffff, panelEdge: 0xc8d1da,
+  scrim: 0.14, matchOn: 0.8, matchOff: 0.36, iconTone: 0.74,
+  tokens: tokenColors(0x24292f, {
+    [T_KEYWORD]: 0xcf222e, [T_STRING]: 0x0a3069, [T_COMMENT]: 0x6e7781, [T_NUMBER]: 0x0550ae, [T_TYPE]: 0x953800,
+    [T_FUNCTION]: 0x8250df, [T_CONSTANT]: 0x0550ae, [T_PUNCT]: 0x24292f, [T_PROPERTY]: 0x116329, [T_HEADING]: 0x0550ae,
+    [T_TAG]: 0x116329,
+  }),
+};
 
-const TAB = 4;
+/** The colours in use: the dark or the light set. */
+let C: Theme = DARK;
+
+/** A file icon's colour on the surface in use. */
+function tone(color: number): number {
+  const k = C.iconTone;
+  if (k === 1) return color;
+  return (Math.round(((color >> 16) & 255) * k) << 16) | (Math.round(((color >> 8) & 255) * k) << 8) | Math.round((color & 255) * k);
+}
+
 
 interface Pos { line: number; col: number }
 
@@ -106,6 +136,8 @@ interface Tab {
   doc: Document;
   scrollX: number;
   scrollY: number;
+  /** Where a text file was left: see App.top(). The scroll position in pixels follows from it when the tab is shown. */
+  top: number;
   selA: Pos | null;
   selB: Pos | null;
   pictureZoom: number;
@@ -136,6 +168,13 @@ const M_CLOSE_OTHERS = 5;
 const M_COPY = 6;
 const M_SELECT_ALL = 7;
 
+/** Characters that take two cells in a fixed-width font: CJK, kana, hangul and the full-width forms. */
+function isWide(cp: number): boolean {
+  return (cp >= 0x1100 && cp < 0x1160) || (cp >= 0x2e80 && cp < 0xa4d0) || (cp >= 0xac00 && cp < 0xd7a4)
+    || (cp >= 0xf900 && cp < 0xfb00) || (cp >= 0xfe30 && cp < 0xfe50) || (cp >= 0xff00 && cp < 0xff61)
+    || (cp >= 0xffe0 && cp < 0xffe7) || (cp >= 0x20000 && cp < 0x40000);
+}
+
 /** One row of the menu under the pointer; id 0 is a dividing line. */
 interface MenuItem { label: string; id: number }
 
@@ -146,6 +185,7 @@ const PALETTE_ROWS = 12;
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select';
 
 export class App {
+  private readonly scene: Scene;
   private readonly atlas: GlyphAtlas;
   private readonly host: HostApp;
   private readonly side: Layer;
@@ -160,6 +200,9 @@ export class App {
   private h = 1;
   private s = 1;
   private zoom = 1;
+  /** Long lines are folded to the width of the pane instead of running off it. */
+  private wrap = false;
+  private readonly map = new WrapMap();
 
   private readonly tree = new FileTree();
   private doc: Document | null = null;
@@ -176,7 +219,7 @@ export class App {
   /** A line picked out by going to it; -1 for none. */
   private markLine = -1;
   /** Where the view was when the go-to-line field opened, to return to on Escape. */
-  private lineFrom = 0;
+  private lineFrom = 0;   // as top() gives it
   private lineFromX = 0;
   private sideW = 0;
   private sideVisible = true;
@@ -206,7 +249,7 @@ export class App {
   private rankedAt = 0;
 
   /** Files that were shown, for going back and forward. A soft entry came from walking the tree with the arrow keys. */
-  private history: { path: string; scrollY: number; soft: boolean }[] = [];
+  private history: { path: string; top: number; soft: boolean }[] = [];
   private historyAt = -1;
 
   private findOpen = false;
@@ -236,6 +279,7 @@ export class App {
   private scrollbar = 0;
 
   constructor(scene: Scene, atlas: GlyphAtlas, host: HostApp, w: number, h: number, scale: number) {
+    this.scene = scene;
     this.atlas = atlas;
     this.host = host;
     this.side = new Layer(scene, atlas, 0);
@@ -272,14 +316,35 @@ export class App {
       this.s = scale;
       this.sideW = Math.round(this.sideW * ratio);
       this.scrollX = Math.round(this.scrollX * ratio);
-      this.scrollY = Math.round(this.scrollY * ratio);
+      if (!this.doc || !this.doc.isText) this.scrollY = Math.round(this.scrollY * ratio);   // text is kept on its line by layout()
       this.treeScroll = Math.round(this.treeScroll * ratio);
       this.tabScroll = Math.round(this.tabScroll * ratio);
       this.scaleTabs(ratio);
-      this.lineFrom = Math.round(this.lineFrom * ratio);
       this.lineFromX = Math.round(this.lineFromX * ratio);
       this.applyFonts();
     }
+  }
+
+  /** Whether long lines are folded to the width of the pane. */
+  get wrapping(): boolean {
+    return this.wrap;
+  }
+
+  setWrap(on: boolean): void {
+    this.wrap = on;
+    if (on) {
+      if (this.doc && this.doc.isText) this.scrollX = 0;
+      for (const t of this.tabs) if (!t.doc.picture) t.scrollX = 0;
+    }
+    this.layout();
+  }
+
+  /** Draw with the dark or the light colours. */
+  setTheme(dark: boolean): void {
+    C = dark ? DARK : LIGHT;
+    // What shows where two panes meet, and while the window grows, is the scene's own background.
+    const camera = this.scene.cameras ? this.scene.cameras.main : null;
+    if (camera) camera.setBackgroundColor(C.code);
   }
 
   // ---- opening things ------------------------------------------------------------------------------------------
@@ -348,13 +413,13 @@ export class App {
     const past = this.history.length;
     if (visit !== 2 && past > 0 && this.historyAt === past && this.history[past - 1].path === path) this.historyAt--;
     const now = this.history[this.historyAt];
-    if (now && this.doc && visit !== 2) now.scrollY = this.scrollY;
+    if (now && this.doc && visit !== 2) now.top = this.top();
     if (visit === 0 && now && now.path === path) now.soft = false;
     if (visit !== 2 && !(now && now.path === path)) {
       this.history.length = Math.min(this.history.length, this.historyAt + 1);
-      if (visit === 1 && now && now.soft) { now.path = path; now.scrollY = 0; }
+      if (visit === 1 && now && now.soft) { now.path = path; now.top = 0; }
       else {
-        this.history.push({ path, scrollY: 0, soft: visit === 1 });
+        this.history.push({ path, top: 0, soft: visit === 1 });
         if (this.history.length > 100) this.history.shift();
         this.historyAt = this.history.length - 1;
       }
@@ -364,7 +429,7 @@ export class App {
     if (at >= 0) {
       if (keep) this.tabs[at].kept = true;
     } else {
-      const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept: keep };
+      const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, top: 0, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept: keep };
       at = beside ? -1 : this.tabs.findIndex((t) => !t.kept);   // `beside` leaves the tab that is not kept alone
       if (at >= 0) this.tabs[at] = tab;
       else {
@@ -387,7 +452,6 @@ export class App {
    * whether it is kept, its top line, and its path.
    */
   session(): string {
-    const lineH = this.lineH || 1;
     const n = this.tabs.length;
     const from = Math.max(0, Math.min(this.tabAt - (SESSION_TABS >> 1), n - SESSION_TABS));
     const out: string[] = ['-1'];
@@ -395,8 +459,8 @@ export class App {
       const t = this.tabs[i];
       if (t.doc.path.includes('\n') || t.doc.path.includes('\t')) continue;   // such a name does not fit a line
       if (i === this.tabAt) out[0] = String(out.length - 1);
-      const y = i === this.tabAt ? this.scrollY : t.scrollY;
-      out.push(`${t.kept ? 1 : 0}\t${Math.round(y / lineH)}\t${t.doc.path}`);
+      const top = i === this.tabAt ? this.top() : t.top;
+      out.push(`${t.kept ? 1 : 0}\t${t.doc.picture ? 0 : Math.floor(top * 1e6) / 1e6}\t${t.doc.path}`);
     }
     return out.join('\n');
   }
@@ -423,14 +487,14 @@ export class App {
       const doc = new Document();
       doc.path = path;
       doc.name = path.slice(path.lastIndexOf('/') + 1);
-      tabs.push({ doc, unread: true, scrollX: 0, scrollY: top * this.lineH, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept });
+      tabs.push({ doc, unread: true, scrollX: 0, scrollY: 0, top, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept });
     }
     if (tabs.length === 0) return false;
     this.tabs = tabs;
     this.show(at >= 0 ? at : 0);
     this.clampScroll();
     const doc = this.tabs[this.tabAt].doc;
-    this.history = [{ path: doc.path, scrollY: this.scrollY, soft: false }];
+    this.history = [{ path: doc.path, top: this.top(), soft: false }];
     this.historyAt = 0;
     this.showInTree(doc.path);
     return true;
@@ -583,6 +647,7 @@ export class App {
     if (!t) return;
     t.scrollX = this.scrollX;
     t.scrollY = this.scrollY;
+    t.top = this.top();
     t.selA = this.selA;
     t.selB = this.selB;
     t.pictureZoom = this.pictureZoom;
@@ -623,6 +688,11 @@ export class App {
       if (this.focus === 'find') this.focus = 'code';
     }
     this.layout();
+    if (this.doc.isText) {
+      // Text comes back at the line it was left on, however the rows fall now.
+      this.scrollY = this.yOfTop(t.top);
+      this.clampScroll();
+    }
     this.hoverTabAt(this.mx, this.my);
   }
 
@@ -692,7 +762,7 @@ export class App {
       // Nothing is shown now: the history stands just past the file that was closed, so Back reopens it.
       const now = this.history[this.historyAt];
       if (now) {
-        now.scrollY = this.scrollY;
+        now.top = this.top();
         now.soft = false;
         this.history.length = this.historyAt + 1;
         this.historyAt++;
@@ -722,16 +792,16 @@ export class App {
     const to = this.history[this.historyAt + dir];
     if (!to) return;
     const now = this.history[this.historyAt];
-    if (now && this.doc) now.scrollY = this.scrollY;
+    if (now && this.doc) now.top = this.top();
     this.historyAt += dir;
     to.soft = false;
-    const y = to.scrollY;
+    const top = to.top;
     const tabbed = this.tabs.some((t) => t.doc.path === to.path);
     this.openFile(to.path, 2);
     if (!tabbed) {
       // A file with a tab comes back as its tab was left; one without, where the history last saw it.
       this.layout();
-      this.scrollY = y;
+      this.scrollY = this.yOfTop(top);
       this.clampScroll();
     }
     this.showInTree(to.path);
@@ -795,12 +865,20 @@ export class App {
     if (!this.findOpen || !doc || !doc.isText || q.length === 0) return;
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
       const line = fold(doc.lines[i]);
-      for (let at = line.indexOf(q); at >= 0; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
+      for (let at = line.indexOf(q); at >= 0 && this.matches.length < 20000; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
     }
     if (jump && this.matches.length > 0) {
       // Start from the first match at or below the top of the view, so typing does not throw the reader far away.
-      const top = Math.floor(this.scrollY / (this.lineH || 1));
-      const at = this.matches.findIndex((m) => m.line >= top);
+      // (By row: a folded line can be taller than the pane, with its start far above it.)
+      const top = Math.ceil(this.scrollY / (this.lineH || 1));   // the first row that is wholly in view
+      const map = this.map;
+      let lo = 0, hi = this.matches.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const m = this.matches[mid];
+        if (map.firstRow(m.line) + rowOfCol(map.rowsIn(m.line), m.col) < top) lo = mid + 1; else hi = mid;
+      }
+      const at = lo < this.matches.length ? lo : -1;
       this.showMatch(at >= 0 ? at : 0);
     }
   }
@@ -811,11 +889,11 @@ export class App {
     this.matchIndex = ((index % n) + n) % n;
     const m = this.matches[this.matchIndex];
     this.layout();
-    const y = m.line * this.lineH;
+    const y = (this.map.firstRow(m.line) + rowOfCol(this.map.rowsIn(m.line), m.col)) * this.lineH;
     if (y < this.scrollY || y + this.lineH > this.scrollY + this.codeViewH()) this.scrollY = y - Math.round(this.codeViewH() / 3);
     const line = this.doc.lines[m.line];
     const x0 = this.colToX(line, m.col), x1 = this.colToX(line, m.col + this.findQuery.length);
-    if (x0 < this.scrollX || x1 > this.scrollX + this.codeViewW() - this.px(40)) this.scrollX = x0 - this.px(80);
+    if (!this.map.cols && (x0 < this.scrollX || x1 > this.scrollX + this.codeViewW() - this.px(40))) this.scrollX = x0 - this.px(80);
     this.clampScroll();
   }
 
@@ -870,7 +948,55 @@ export class App {
     this.codeTop = this.doc ? this.tabH + this.barH : 0;
     const digits = Math.max(3, String(this.doc ? this.doc.lines.length : 0).length);
     this.gutterW = this.doc && this.doc.picture ? 0 : digits * this.cell + this.px(30);
+    this.fold();
     this.clampScroll();
+  }
+
+  /**
+   * Bring the rows up to date with the file, the width of the pane and the size of the text. When the same file
+   * is folded anew, what was at the top of the pane stays there.
+   */
+  private fold(): void {
+    const doc = this.doc && this.doc.isText ? this.doc : null;
+    const map = this.map;
+    const cols = doc && this.wrap ? Math.max(4, Math.floor((this.codeViewW() - this.px(4) - this.px(18)) / this.cell)) : 0;
+    if (map.doc === doc && map.cols === cols && map.cell === this.cell && map.lineH === this.lineH) return;
+    const top = doc && map.doc === doc ? this.top() : -1;
+    // Measuring a glyph draws it into the atlas, and a file can hold far more distinct characters than are ever
+    // on screen. So the large blocks whose characters are all one width (CJK, hangul, emoji) are measured by one
+    // of their characters; only the few characters outside them are measured one by one.
+    let wide = 0, emoji = 0;
+    const cellsOf = (cp: number): number => {
+      if (cp < 0x530) return 1;   // Latin, Greek, Cyrillic
+      if (isWide(cp)) return wide || (wide = this.atlas.get(FONT_CODE, 0x4e2d).advance / this.cell);
+      if (cp >= 0x1f000 && cp < 0x20000) return emoji || (emoji = this.atlas.get(FONT_CODE, 0x1f600).advance / this.cell);
+      return this.atlas.get(FONT_CODE, cp).advance / this.cell;
+    };
+    map.build(doc, doc ? doc.lines : [], cols, this.cell, this.lineH, cellsOf);
+    if (top >= 0) this.scrollY = this.yOfTop(top);
+  }
+
+  /**
+   * What is at the top of the pane, as a line: the whole part is the line (from 0), the fraction how far down that
+   * line's rows the top is. It stays the same place in the file when the rows fall differently. For a picture it
+   * is the scroll position itself.
+   */
+  private top(): number {
+    if (!this.doc || !this.doc.isText) return this.scrollY;
+    const map = this.map;
+    if (map.doc !== this.doc || map.lineH <= 0) return 0;
+    const row = Math.max(0, this.scrollY / map.lineH);
+    const line = map.lineAt(Math.floor(row));
+    const into = (row - map.firstRow(line)) / map.rowsOf(line);
+    return line + Math.max(0, Math.min(1 - 1e-9, into));
+  }
+
+  /** The scroll position that puts top() there. */
+  private yOfTop(top: number): number {
+    if (!this.doc || !this.doc.isText) return top;
+    const n = this.doc.lines.length;
+    const line = Math.max(0, Math.min(n - 1, Math.floor(top)));
+    return Math.round((this.map.firstRow(line) + (top - line) * this.map.rowsOf(line)) * this.lineH);
   }
 
   private treeViewH(): number { return this.h - this.headH; }
@@ -880,11 +1006,12 @@ export class App {
   private codeContentH(): number {
     const box = this.pictureBox();
     if (box) return box.h + this.px(48);
-    return (this.doc ? this.doc.lines.length : 0) * this.lineH + this.codeViewH() - this.lineH * 2;
+    return (this.doc ? this.map.rows : 0) * this.lineH + this.codeViewH() - this.lineH * 2;
   }
   private codeContentW(): number {
     const box = this.pictureBox();
     if (box) return box.w + this.px(48);
+    if (this.map.cols) return 0;   // folded text has nothing to the side
     return (this.doc ? this.doc.maxColumns : 0) * this.cell + this.px(80);
   }
 
@@ -975,7 +1102,7 @@ export class App {
     if (hot) L.rect(r.x, r.y + 1, r.w, r.h - 2, C.hover, 0.1, this.px(6));
     const ty = this.uiTop(r.y, r.h, FONT_UI);
     const right = r.x + r.w - this.px(12);
-    L.icon(ICON_FOLDER, r.x + this.px(10), r.y + Math.round((r.h - this.atlas.iconSize) / 2), 0x8aa4c0);
+    L.icon(ICON_FOLDER, r.x + this.px(10), r.y + Math.round((r.h - this.atlas.iconSize) / 2), C.folderIcon);
     const slash = path.lastIndexOf('/');
     const end = L.text(FONT_UI, path.slice(slash + 1) || path, r.x + this.px(36), ty, C.bright, 1, right);
     if (slash > 0) L.text(FONT_UI, this.shortPath(path.slice(0, slash)), end + this.px(10), ty, C.faint, 1, right);
@@ -1005,7 +1132,7 @@ export class App {
     const v = this.welcome();
     const b = v.button;
     L.rect(0, 0, this.w, this.h, C.code);
-    L.rect(b.x, b.y, b.w, b.h, this.hoverButton ? 0x388bfd : C.accent, 1, this.px(8));
+    L.rect(b.x, b.y, b.w, b.h, this.hoverButton ? C.accentHot : C.accent, 1, this.px(8));
     this.centered(L, FONT_UI, '打开…', this.w / 2, this.uiTop(b.y, b.h, FONT_UI), 0xffffff);
     for (let i = 0; i < v.rows.length; i++) {
       this.drawProject(L, v.rows[i], { x: v.list.x, y: v.list.y + i * v.rowH, w: v.list.w, h: v.rowH }, i === this.pick);
@@ -1046,7 +1173,7 @@ export class App {
     const L = this.over;
     const b = this.switcherBox();
     const n = b.rows.length;
-    L.rect(0, 0, this.w, this.h, 0x000000, 0.3);
+    L.rect(0, 0, this.w, this.h, 0x000000, C.scrim);
     L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
     L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
     const x = b.x + b.pad, w = b.w - b.pad * 2;
@@ -1116,7 +1243,7 @@ export class App {
       this.palette = mode;
       this.index = null;
       this.query = '';
-      this.lineFrom = this.scrollY;
+      this.lineFrom = this.top();
       this.lineFromX = this.scrollX;
       this.requery();
       return;
@@ -1199,7 +1326,7 @@ export class App {
     this.markLine = line;
     this.layout();
     this.scrollX = 0;
-    this.scrollY = line * this.lineH - Math.round(this.codeViewH() / 3);
+    this.scrollY = this.map.firstRow(line) * this.lineH - Math.round(this.codeViewH() / 3);
     this.clampScroll();
   }
 
@@ -1207,7 +1334,7 @@ export class App {
   private lineBack(): void {
     this.markLine = -1;
     this.scrollX = this.lineFromX;
-    this.scrollY = this.lineFrom;
+    this.scrollY = this.yOfTop(this.lineFrom);
     this.clampScroll();
   }
 
@@ -1279,7 +1406,7 @@ export class App {
       L.text(FONT_CODE, total, b.x + b.w - totalW, ty, C.faint);
       return;
     }
-    L.rect(0, 0, this.w, this.h, 0x000000, 0.3);
+    L.rect(0, 0, this.w, this.h, 0x000000, C.scrim);
     L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
     L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
 
@@ -1289,7 +1416,7 @@ export class App {
     L.icon(search ? ICON_SEARCH : ICON_FILE, b.x + this.px(14), b.y + Math.round((b.inputH - icon) / 2), C.dim);
     const end = L.text(FONT_UI, this.query, b.x + this.px(42), ty, C.bright, 1, b.x + b.w - countW - this.px(16));
     L.rect(end + 1, b.y + this.px(13), Math.max(1, this.px(1)), b.inputH - this.px(26), C.bright);
-    if (count) L.text(FONT_UI, count, b.x + b.w - countW, ty, this.hits.length || this.searching() ? C.dim : 0xf85149);
+    if (count) L.text(FONT_UI, count, b.x + b.w - countW, ty, this.hits.length || this.searching() ? C.dim : C.bad);
     if (b.shown > 0) L.rect(b.x, b.y + b.inputH - 1, b.w, 1, C.panelEdge);
     if (this.searching() && this.index) {
       // How much of the project has been read so far.
@@ -1309,7 +1436,7 @@ export class App {
       const name = hit.path.slice(slash + 1);
       const look = iconFor(name, false, false);
       const uy = this.uiTop(y, b.rowH, FONT_UI);
-      L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), look.color);
+      L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
       if (hit.line < 0) {
         const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.bright, 1, right);
         if (slash > 0) L.text(FONT_UI, hit.path.slice(0, slash), nameEnd + this.px(10), uy, C.faint, 1, right);
@@ -1360,7 +1487,7 @@ export class App {
     if (at >= 0) this.showMatch(at);
     else {
       this.layout();
-      this.scrollY = hit.line * this.lineH - Math.round(this.codeViewH() / 3);
+      this.scrollY = this.map.firstRow(Math.min(hit.line, this.doc.lines.length - 1)) * this.lineH - Math.round(this.codeViewH() / 3);
       this.clampScroll();
     }
   }
@@ -1402,7 +1529,7 @@ export class App {
       const ty = this.uiTop(y, this.rowH, FONT_UI);
       if (n.dir) L.text(FONT_UI, n.open ? '▾' : '▸', x, ty, C.faint);
       const look = iconFor(n.name, n.dir, n.open);
-      L.icon(look.icon, x + this.px(15), y + Math.round((this.rowH - this.atlas.iconSize) / 2), look.color);
+      L.icon(look.icon, x + this.px(15), y + Math.round((this.rowH - this.atlas.iconSize) / 2), n.dir ? C.folderIcon : tone(look.color));
       const color = selected ? C.bright : n.dir ? C.folder : n.name.startsWith('.') ? C.dim : C.text;
       L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, W);
     }
@@ -1500,7 +1627,7 @@ export class App {
       if (right - 1 >= x0) B.rect(right - 1, on ? 0 : this.px(10), 1, on ? H : H - this.px(20), C.line);
       const look = iconFor(t.doc.name, false, false);
       const ix = b.x + this.px(12);
-      if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), look.color, on || hot ? 1 : 0.7);
+      if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), tone(look.color), on || hot ? 1 : 0.7);
       const c = this.closeBox(b);
       const closing = on || hot;
       // A tab that is not kept has its name set back, as it is about to be replaced.
@@ -1549,25 +1676,42 @@ export class App {
     return a.line < b.line || (a.line === b.line && a.col < b.col) ? [a, b] : [b, a];
   }
 
-  /** x offset (from the start of the text) of a character index in a line. */
-  private colToX(line: string, col: number): number {
-    let cells = 0;
+  /**
+   * Cells from the start of a line to a character index. `from` and `fromCells` start the count at a character
+   * whose cells are known already (the start of a row), so that a very long line is not walked from its beginning.
+   */
+  private cellsTo(line: string, col: number, from = 0, fromCells = 0): number {
+    let cells = fromCells;
     const cellW = this.cell;
     const end = Math.min(col, line.length);
-    for (let k = 0; k < end; k++) {
+    for (let k = from; k < end; k++) {
       let cp = line.charCodeAt(k);
       if (cp === 9) { cells += TAB - (cells % TAB); continue; }
       if (cp >= 0xd800 && cp < 0xdc00 && k + 1 < line.length) { cp = line.codePointAt(k)!; k++; }
       if (cp < 32) continue;
       cells += this.atlas.get(FONT_CODE, cp).advance / cellW;
     }
-    return cells * cellW;
+    return cells;
   }
 
-  private xToCol(line: string, x: number): number {
-    let cells = 0;
+  /** x offset (from the start of the text) of a character index in a line that is not folded. */
+  private colToX(line: string, col: number): number {
+    return this.cellsTo(line, col) * this.cell;
+  }
+
+  /** x offset of a character index within row `r` of a line's rows. */
+  private xInRow(line: string, rows: Rows, r: number, col: number): number {
+    const cells = this.cellsTo(line, col, rows.starts[r], rows.cells[r]) - rows.cells[r] + (r > 0 ? rows.indent : 0);
+    return cells * this.cell;
+  }
+
+  /** The character index at x within row `r` of a line's rows. */
+  private xToCol(line: string, rows: Rows, r: number, x: number): number {
     const cellW = this.cell;
-    for (let k = 0; k < line.length; k++) {
+    const end = r + 1 < rows.starts.length ? rows.starts[r + 1] : line.length;
+    const base = rows.cells[r] - (r > 0 ? rows.indent : 0);
+    let cells = rows.cells[r];
+    for (let k = rows.starts[r]; k < end; k++) {
       let cp = line.charCodeAt(k);
       let width: number;
       let extra = 0;
@@ -1576,11 +1720,30 @@ export class App {
         if (cp >= 0xd800 && cp < 0xdc00 && k + 1 < line.length) { cp = line.codePointAt(k)!; extra = 1; }
         width = cp < 32 ? 0 : this.atlas.get(FONT_CODE, cp).advance / cellW;
       }
-      if (x < (cells + width / 2) * cellW) return k;
+      if (x < (cells - base + width / 2) * cellW) return k;
       cells += width;
       k += extra;
     }
-    return line.length;
+    return end;
+  }
+
+  /**
+   * A stretch of one line, from character `a` to `b`, as a rectangle on each of its rows that is in view (rows
+   * `r0` up to `r1`). `tail` adds a cell after the end of the line, the way a selection shows that it goes on.
+   */
+  private band(line: string, rows: Rows, a: number, b: number, tail: boolean, r0: number, r1: number, y0: number, originX: number, inset: number, color: number, alpha: number, radius: number): void {
+    const n = rows.starts.length;
+    for (let r = Math.max(r0, rowOfCol(rows, a)); r < r1; r++) {
+      const start = rows.starts[r];
+      if (start > b) break;
+      const end = r + 1 < n ? rows.starts[r + 1] : line.length;
+      const s = Math.max(a, start), e = Math.min(b, end);
+      const more = tail && r === n - 1;
+      if (e < s || (e === s && !more)) continue;
+      const x = this.xInRow(line, rows, r, s);
+      const w = this.xInRow(line, rows, r, e) - x + (more ? this.cell : 0);
+      this.codeL.rect(originX + x, y0 + r * this.lineH + inset, w, this.lineH - inset * 2, color, alpha, radius);
+    }
   }
 
   private drawCode(): void {
@@ -1608,9 +1771,13 @@ export class App {
     } else {
       const f = this.atlas.fonts[FONT_CODE];
       const cellW = this.cell;
-      const textDy = Math.round((this.lineH - f.ascent - f.descent) / 2);
-      const first = Math.max(0, Math.floor(this.scrollY / this.lineH));
-      const last = Math.min(doc.lines.length, Math.ceil((this.scrollY + this.codeViewH()) / this.lineH));
+      const lineH = this.lineH;
+      const map = this.map;
+      const folded = map.cols > 0;
+      const textDy = Math.round((lineH - f.ascent - f.descent) / 2);
+      const firstRow = Math.max(0, Math.floor(this.scrollY / lineH));
+      const lastRow = Math.min(map.rows, Math.ceil((this.scrollY + this.codeViewH()) / lineH));
+      const first = map.lineAt(firstRow);
       const sel = this.selection();
       const numRight = textLeft - this.px(16);
       const originX = textLeft + this.px(4) - this.scrollX;
@@ -1624,46 +1791,68 @@ export class App {
       }
       const qn = this.findQuery.length;
 
-      for (let i = first; i < last; i++) {
-        const y = this.codeTop + i * this.lineH - this.scrollY;
+      for (let i = first; i < doc.lines.length; i++) {
+        const row0 = map.firstRow(i);
+        if (row0 >= lastRow) break;
+        const rows = map.rowsIn(i);
+        const count = rows.starts.length;
+        // The rows of this line that are in view.
+        const r0 = Math.max(0, firstRow - row0), r1 = Math.min(count, lastRow - row0);
+        const y0 = this.codeTop + row0 * lineH - this.scrollY;
         const line = doc.lines[i];
         const marked = i === this.markLine;
         if (marked) {
-          L.rect(textLeft, y, viewW, this.lineH, C.accent, 0.16);
-          G.rect(x0, y, this.gutterW, this.lineH, C.accent, 0.16);
+          L.rect(textLeft, y0 + r0 * lineH, viewW, (r1 - r0) * lineH, C.accent, 0.16);
+          G.rect(x0, y0 + r0 * lineH, this.gutterW, (r1 - r0) * lineH, C.accent, 0.16);
         }
 
         for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
-          const mx0 = this.colToX(line, this.matches[mi].col), mx1 = this.colToX(line, this.matches[mi].col + qn);
-          L.rect(originX + mx0, y + 1, mx1 - mx0, this.lineH - 2, C.match, mi === this.matchIndex ? 0.6 : 0.22, this.px(3));
+          const col = this.matches[mi].col;
+          if (r1 < count && col >= rows.starts[r1]) continue;   // on a row below the pane
+          if (r0 > 0 && col + qn <= rows.starts[r0]) continue;   // on a row above it
+          this.band(line, rows, col, col + qn, false, r0, r1, y0, originX, 1, C.match, mi === this.matchIndex ? C.matchOn : C.matchOff, this.px(3));
         }
 
         if (sel && i >= sel[0].line && i <= sel[1].line) {
-          const sx = i === sel[0].line ? this.colToX(line, sel[0].col) : 0;
-          const ex = i === sel[1].line ? this.colToX(line, sel[1].col) : this.colToX(line, line.length) + cellW;
-          L.rect(originX + sx, y, ex - sx, this.lineH, C.selection, 0.85);
+          const a = i === sel[0].line ? sel[0].col : 0;
+          const last = i === sel[1].line;
+          this.band(line, rows, a, last ? sel[1].col : line.length, !last, r0, r1, y0, originX, 0, C.selection, 0.85, 0);
         }
 
-        // Line number, right aligned.
-        const num = String(i + 1);
-        G.text(FONT_CODE, num, numRight - num.length * cellW, y + textDy, marked ? C.bright : C.faint);
+        // Line number, right aligned, beside the line's first row.
+        if (r0 === 0) {
+          const num = String(i + 1);
+          G.text(FONT_CODE, num, numRight - num.length * cellW, y0 + textDy, marked ? C.bright : C.faint);
+        }
 
         const tokens = doc.tokensOf(i);
         let t = 0;
-        let color = tokens.length > 1 ? TOKEN_COLOR[tokens[1]] : C.text;
-        let cells = 0;
-        const ty = y + textDy;
-        for (let k = 0; k < line.length; k++) {
+        let color = tokens.length > 1 ? C.tokens[tokens[1]] : C.text;
+        let r = r0;
+        let cells = rows.cells[r];
+        // Cells at the left edge of the row: what is before the row, less the indentation of a row that continues.
+        let base = cells - (r > 0 ? rows.indent : 0);
+        let next = r + 1 < count ? rows.starts[r + 1] : line.length + 1;
+        let ty = y0 + r * lineH + textDy;
+        const end = r1 < count ? rows.starts[r1] : line.length;
+        for (let k = rows.starts[r]; k < end; k++) {
+          if (k >= next) {
+            r++;
+            cells = rows.cells[r];
+            base = cells - rows.indent;
+            next = r + 1 < count ? rows.starts[r + 1] : line.length + 1;
+            ty += lineH;
+          }
           while (t < tokens.length && k >= tokens[t]) {
             t += 2;
-            color = t < tokens.length ? TOKEN_COLOR[tokens[t + 1]] : C.text;
+            color = t < tokens.length ? C.tokens[tokens[t + 1]] : C.text;
           }
           let cp = line.charCodeAt(k);
           if (cp === 9) { cells += TAB - (cells % TAB); continue; }
           if (cp >= 0xd800 && cp < 0xdc00 && k + 1 < line.length) { cp = line.codePointAt(k)!; k++; }
           if (cp < 32) continue;
-          const x = originX + cells * cellW;
-          if (x > right) break;
+          const x = originX + (cells - base) * cellW;
+          if (x > right && !folded) break;
           if (x > textLeft - cellW * 3) cells += L.glyph(FONT_CODE, cp, x, ty, color) / cellW;
           else cells += this.atlas.get(FONT_CODE, cp).advance / cellW;
         }
@@ -1697,7 +1886,7 @@ export class App {
       const fy = this.uiTop(f.y, f.h, FONT_UI);
       const end = B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, f.x + f.w - countW - this.px(8));
       if (active) B.rect(end + 1, f.y + this.px(6), Math.max(1, this.px(1)), f.h - this.px(12), C.bright);
-      if (count) B.text(FONT_UI, count, f.x + f.w - countW, fy, this.matches.length ? C.dim : 0xf85149);
+      if (count) B.text(FONT_UI, count, f.x + f.w - countW, fy, this.matches.length ? C.dim : C.bad);
     }
 
     const v = this.codeBarV();
@@ -1729,9 +1918,13 @@ export class App {
 
   private posAt(x: number, y: number): Pos {
     const doc = this.doc!;
-    const line = Math.max(0, Math.min(doc.lines.length - 1, Math.floor((y - this.codeTop + this.scrollY) / this.lineH)));
+    const map = this.map;
+    const row = Math.max(0, Math.min(map.rows - 1, Math.floor((y - this.codeTop + this.scrollY) / this.lineH)));
+    const line = map.lineAt(row);
+    const rows = map.rowsIn(line);
+    const r = Math.max(0, Math.min(rows.starts.length - 1, row - map.firstRow(line)));
     const tx = x - (this.codeX + this.gutterW + this.px(4)) + this.scrollX;
-    return { line, col: this.xToCol(doc.lines[line], tx) };
+    return { line, col: this.xToCol(doc.lines[line], rows, r, tx) };
   }
 
   pointer(kind: number, x: number, y: number, button: number, clicks: number, mods: number): void {
@@ -2090,12 +2283,11 @@ export class App {
       if (id === CMD_ZOOM_IN) this.zoom = Math.min(3, this.zoom * 1.1);
       else if (id === CMD_ZOOM_OUT) this.zoom = Math.max(0.6, this.zoom / 1.1);
       else this.zoom = 1;
-      const topLine = this.scrollY / before;
       this.applyFonts();
-      this.layout();
-      this.scrollY = Math.round(topLine * this.lineH);
+      this.layout();   // keeps the line at the top where it is
       this.scaleTabs(this.lineH / before, true);
-      this.clampScroll();
+    } else if (id === CMD_TOGGLE_WRAP) {
+      this.setWrap(!this.wrap);
     } else if (id === CMD_COPY) {
       const text = this.selectedText();
       if (text) this.host.copy(text);

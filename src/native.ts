@@ -3,13 +3,13 @@
 import { Game, Scene, WEBGPU } from '@holtjs/stage';
 import '@holtjs/stage/webgpu';
 import { open as openGpu, readPixels, resize as resizeGpu } from 'tsn:gpu';
-import { copyText, createWindow, pickPath, readImage, type Window, type WindowEvent } from 'tsn:window';
+import { copyText, createWindow, pickPath, readImage, type Menu, type Window, type WindowEvent } from 'tsn:window';
 import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 'tsn:text';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -17,6 +17,9 @@ const CMD_OPEN = 10;
 const CMD_CLOSE = 11;
 const CMD_NEW_WINDOW = 12;
 const CMD_CLOSE_WINDOW = 21;
+const CMD_LOOK_AUTO = 23;
+const CMD_LOOK_LIGHT = 24;
+const CMD_LOOK_DARK = 25;
 const FONT_KINDS: FontKind[] = ['mono', 'ui', 'ui-semibold', 'mono-semibold'];
 const CURSORS = ['default', 'pointer', 'col-resize', 'text'];
 const POINTER_KIND: Record<string, number> = { move: 0, down: 1, up: 2, leave: 3 };
@@ -89,6 +92,31 @@ function opened(folder: string): void {
   } catch { /* not worth failing over */ }
 }
 
+// ---- what was chosen in the 显示 menu ------------------------------------------------------------------------------------
+// A line per choice. Every window reads it when it starts; a choice made in one window reaches the others when they
+// start next.
+type Look = 'auto' | 'light' | 'dark';
+const choiceFile = join(stateDir, 'view');
+let wrapLines = false;
+let look: Look = 'auto';
+function readChoices(): void {
+  try {
+    for (const line of readFileSync(choiceFile, 'utf8').split('\n')) {
+      if (line === 'wrap=1') wrapLines = true;
+      else if (line === 'look=light' || line === 'look=dark') look = line.slice(5) as Look;
+    }
+  } catch { /* nothing chosen yet */ }
+}
+function writeChoices(): void {
+  if (!persist) return;
+  try {
+    mkdirSync(stateDir, { recursive: true });
+    const draft = `${choiceFile}.${process.pid}`;
+    writeFileSync(draft, `wrap=${wrapLines ? 1 : 0}\nlook=${look}\n`);
+    renameSync(draft, choiceFile);
+  } catch { /* not worth failing over */ }
+}
+
 // ---- the tabs that were open in each folder -----------------------------------------------------------------------------
 // One small file per folder, named by a hash of its path; the path is its first line, so that two folders with the same
 // hash do not get each other's tabs.
@@ -132,7 +160,7 @@ let app: App | null = null;
 let atlas: GlyphAtlas | null = null;
 let win: Window | null = null;
 let wantPick = false;
-let startW = 1, startH = 1, startScale = 1;
+let startW = 1, startH = 1, startScale = 1, startDark = true;
 
 const hostApp: HostApp = {
   setTitle(title) { win?.setTitle(title); },
@@ -157,6 +185,9 @@ class Viewer extends Scene {
   create() {
     atlas = new GlyphAtlas(this, hostText);
     app = new App(this, atlas, hostApp, startW, startH, startScale);
+    // Before the first frame is drawn, so that a light window never shows a dark one.
+    app.setTheme(startDark);
+    app.setWrap(wrapLines);
   }
   update() {
     if (!app || !atlas) return;
@@ -166,12 +197,12 @@ class Viewer extends Scene {
   }
 }
 
-function start(layer: number, width: number, height: number, scale: number): Game {
-  startW = width; startH = height; startScale = scale;
+function start(layer: number, width: number, height: number, scale: number, dark = true): Game {
+  startW = width; startH = height; startScale = scale; startDark = dark;
   const gpu = openGpu({ layer, width, height });
   return new Game({
     type: WEBGPU, canvas: createStubCanvas(width, height) as any, gpuDevice: gpu.device, gpuContext: gpu.context, gpuFormat: gpu.format,
-    width, height, backgroundColor: '#0d1117', autoStart: false, scene: Viewer,
+    width, height, backgroundColor: dark ? '#0d1117' : '#ffffff', autoStart: false, scene: Viewer,
   } as any);
 }
 
@@ -241,6 +272,7 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'type') { for (const ch of v) app.key(ch === ' ' ? 'Space' : ch, 0); }
     else if (k === 'drop') app.setDropping(v === '1');
     else if (k === 'command') app.command(a);
+    else if (k === 'look') app.setTheme(v !== 'light');
     else if (k === 'wait') { for (let i = 0; i < a; i++) tick(); }
     tick();
   }
@@ -266,29 +298,31 @@ function openNewWindow(): void {
 
 // ---- window mode ----------------------------------------------------------------------------------------------------
 function run(startPath: string): void {
-  const w = createWindow({
-    width: 1180, height: 760, title: 'Holt Code',
-    menus: [
-      { title: 'Holt Code', items: [] },
-      { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭标签页', key: 'w', id: CMD_CLOSE }, { title: '关闭窗口', key: 'W', id: CMD_CLOSE_WINDOW }] },
-      { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
-        null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
-        null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
-      ] },
-      { title: '前往', items: [
-        { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE }, { title: '前往行…', key: 'l', id: CMD_GO_TO_LINE },
-        null, { title: '下一个标签页', key: '}', id: CMD_NEXT_TAB }, { title: '上一个标签页', key: '{', id: CMD_PREVIOUS_TAB },
-        null, { title: '后退', key: '[', id: CMD_BACK }, { title: '前进', key: ']', id: CMD_FORWARD },
-      ] },
-      { title: '显示', items: [
-        { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },
-        null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR },
-      ] },
-    ],
-  });
+  readChoices();
+  const menus = (): Menu[] => [
+    { title: 'Holt Code', items: [] },
+    { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭标签页', key: 'w', id: CMD_CLOSE }, { title: '关闭窗口', key: 'W', id: CMD_CLOSE_WINDOW }] },
+    { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
+      null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
+      null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
+    ] },
+    { title: '前往', items: [
+      { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE }, { title: '前往行…', key: 'l', id: CMD_GO_TO_LINE },
+      null, { title: '下一个标签页', key: '}', id: CMD_NEXT_TAB }, { title: '上一个标签页', key: '{', id: CMD_PREVIOUS_TAB },
+      null, { title: '后退', key: '[', id: CMD_BACK }, { title: '前进', key: ']', id: CMD_FORWARD },
+    ] },
+    { title: '显示', items: [
+      { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },
+      null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR }, { title: '自动换行', id: CMD_TOGGLE_WRAP, checked: wrapLines },
+      null, { title: '外观跟随系统', id: CMD_LOOK_AUTO, checked: look === 'auto' }, { title: '浅色', id: CMD_LOOK_LIGHT, checked: look === 'light' }, { title: '深色', id: CMD_LOOK_DARK, checked: look === 'dark' },
+    ] },
+  ];
+  const w = createWindow({ width: 1180, height: 760, title: 'Holt Code', menus: menus() });
+  // The title bar and the system's panels take the chosen look; the window then tells what it came to.
+  if (look !== 'auto') w.setAppearance(look);
   win = w;
   persist = true;
-  const game = start(w.layer, w.width, w.height, w.scale);
+  const game = start(w.layer, w.width, w.height, w.scale, w.dark);
   frame(game, performance.now());   // creates the scene, so `app` exists from here on
   if (windowIndex > 0) w.moveBy(28 * (windowIndex % 10), 28 * (windowIndex % 10));
   const first = startPath || (windowIndex > 0 ? '' : remembered());
@@ -303,13 +337,27 @@ function run(startPath: string): void {
       if (e.id === CMD_OPEN) wantPick = true;
       else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { saveSession(true); w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
       else if (e.id === CMD_NEW_WINDOW) openNewWindow();
-      else app.command(e.id);
+      else if (e.id === CMD_LOOK_AUTO || e.id === CMD_LOOK_LIGHT || e.id === CMD_LOOK_DARK) {
+        look = e.id === CMD_LOOK_LIGHT ? 'light' : e.id === CMD_LOOK_DARK ? 'dark' : 'auto';
+        w.setAppearance(look);   // comes back as an appearance event
+        app.setTheme(w.dark);
+        writeChoices();
+        w.setMenus(menus());
+      } else {
+        app.command(e.id);
+        if (e.id === CMD_TOGGLE_WRAP) {
+          wrapLines = app.wrapping;
+          writeChoices();
+          w.setMenus(menus());
+        }
+      }
     }
     else if (e.type === 'resize') {
       resizeGpu(e.width, e.height);
       game.scale.resize(e.width, e.height);
       app.resize(e.width, e.height, e.scale);
-    } else if (e.type === 'drop') app.setDropping(e.over);
+    } else if (e.type === 'appearance') app.setTheme(w.dark);   // as it is now: the event may be older than a choice made since
+    else if (e.type === 'drop') app.setDropping(e.over);
     else if (e.type === 'open') { app.setDropping(false); openPath(e.path); }
     else if (e.type === 'close') { saveSession(true); w.close(); process.exit(0); }
     if (wantPick) {

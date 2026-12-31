@@ -18,6 +18,8 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 - The open file and the tree follow changes on disk.
 - Image files are shown as pictures (fit to the pane, zoomable).
 - Syntax highlighting, line numbers, text selection and copy, find in file, zoom, scrolling in both directions.
+- Long lines can be folded to the width of the pane (显示 → 自动换行); the rows that follow keep the line's indentation.
+- Dark and light: it follows the system's appearance, or the one chosen in the 显示 menu.
 - Read-only: it never writes to the files it shows.
 
 ## Build
@@ -47,6 +49,7 @@ build/holt-code --snapshot out.bmp --size 1180x760 --scale 2 <path>
 | `src/app.ts` | The application: layout, tree, code view, selection, scrolling, commands |
 | `src/paint.ts` | Glyph atlas and the quad layers everything is drawn with |
 | `src/syntax.ts` | Line tokenizer for highlighting |
+| `src/wrap.ts` | Folding lines to the width of the pane: where each breaks, which row each starts on |
 | `src/files.ts` | Folder tree and document loading |
 | `src/dom.ts` | The small canvas stand-in the engine expects |
 
