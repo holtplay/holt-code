@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_GO_TO_SYMBOL, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -321,7 +321,7 @@ function run(startPath: string): void {
       null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
     ] },
     { title: '前往', items: [
-      { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE }, { title: '前往行…', key: 'l', id: CMD_GO_TO_LINE },
+      { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE }, { title: '前往符号…', key: 'r', id: CMD_GO_TO_SYMBOL }, { title: '前往行…', key: 'l', id: CMD_GO_TO_LINE },
       null, { title: '下一个标签页', key: '}', id: CMD_NEXT_TAB }, { title: '上一个标签页', key: '{', id: CMD_PREVIOUS_TAB },
       null, { title: '后退', key: '[', id: CMD_BACK }, { title: '前进', key: ']', id: CMD_FORWARD },
     ] },

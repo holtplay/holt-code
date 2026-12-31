@@ -13,6 +13,7 @@ import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
   languageFor, tokenizeLine,
 } from './syntax.ts';
+import { outline, type Sym } from './outline.ts';
 import { TAB, WrapMap, rowOfCol, type Rows } from './wrap.ts';
 
 export interface HostApp {
@@ -67,6 +68,7 @@ export const CMD_PREVIOUS_TAB = 19;
 export const CMD_GO_TO_LINE = 20;
 export const CMD_TOGGLE_WRAP = 22;
 export const CMD_TOGGLE_PREVIEW = 26;
+export const CMD_GO_TO_SYMBOL = 27;
 
 // The faces of a Markdown page (markdown.ts F_*), as fonts of the atlas: body, bold, italic, code, three sizes of heading.
 const FONT_MD = 5, FONT_MD_BOLD = 6, FONT_MD_ITALIC = 7, FONT_MD_H1 = 8, FONT_MD_H2 = 9, FONT_MD_H3 = 10;
@@ -266,8 +268,13 @@ export class App {
   private pick = -1;
   private hoverHead = false;
 
-  /** The panel for going to a file by name ('files'), searching every file ('search') or going to a line ('line'). */
-  private palette: null | 'files' | 'search' | 'line' = null;
+  /**
+   * The panel for going to a file by name ('files'), searching every file ('search'), going to a line ('line')
+   * or to something the file declares ('symbols').
+   */
+  private palette: null | 'files' | 'search' | 'line' | 'symbols' = null;
+  /** What the file shown declares, listed when the panel for it opened. */
+  private syms: Sym[] = [];
   private query = '';
   private hits: Hit[] = [];
   private hitPick = 0;
@@ -450,7 +457,7 @@ export class App {
     while (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1);
     this.switcher = false;
     this.menu = null;
-    if (this.palette === 'line') this.lineBack();
+    if (this.inPlace()) this.lineBack();
     this.palette = null;
     this.pick = -1;
     this.hoverHead = false;
@@ -924,8 +931,9 @@ export class App {
     if (this.menu && this.menu.path === doc.path) this.closeMenu();
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
+    const marked = this.markLine;
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
-    if (this.palette === 'line' && !this.doc.isText) this.palette = null;
+    if (this.inPlace() && !this.doc.isText) this.palette = null;
     if (this.drag === 'select') this.drag = null;
     if (doc.isText && !this.doc.isText) this.closeFind();
     this.search(false);
@@ -938,6 +946,7 @@ export class App {
     this.scrollX = x;
     this.scrollY = y;
     this.clampScroll();
+    if (this.palette === 'symbols') this.relistSymbols(this.doc, marked);
     return true;
   }
 
@@ -1571,7 +1580,7 @@ export class App {
   }
 
   private openSwitcher(): void {
-    if (this.palette === 'line') this.lineBack();
+    if (this.inPlace()) this.lineBack();
     this.palette = null;
     this.recents = this.host.recent();
     this.switcher = true;
@@ -1602,7 +1611,7 @@ export class App {
   /** Close the panel. The go-to-line field takes the view back to where it was unless `keep` says the line stays. */
   private closePalette(keep = false): void {
     if (!this.palette) return;
-    if (this.palette === 'line' && !keep) this.lineBack();
+    if (this.inPlace() && !keep) this.lineBack();
     this.palette = null;
     this.rehover();
   }
@@ -1618,24 +1627,34 @@ export class App {
 
   // ---- going to a file by name, searching the project --------------------------------------------------------------
 
-  private openPalette(mode: 'files' | 'search' | 'line'): void {
+  /** The panel is over the file shown and moves it: closing it without choosing puts the file back. */
+  private inPlace(): boolean {
+    return this.palette === 'line' || this.palette === 'symbols';
+  }
+
+  private openPalette(mode: 'files' | 'search' | 'line' | 'symbols'): void {
     const root = this.tree.root;
     if (!root) return;
-    if (mode === 'line') {
-      if (!this.doc || !this.doc.isText) return;
+    if (mode === 'line' || mode === 'symbols') {
+      const doc = this.doc;
+      if (!doc || !doc.isText) return;
       this.closeSwitcher();
       this.palette = mode;
       this.index = null;
       this.query = '';
       this.lineFrom = this.top();
       this.lineFromX = this.scrollX;
+      if (mode === 'symbols') this.syms = outline(doc.lines, doc.language, doc.name);
+      const mark = this.markLine;
       this.requery();
+      this.markLine = mark;   // a line picked out before stays so until something else is shown
+      if (mode === 'symbols' && mark >= 0) this.pickSymbolAt(mark);   // and it says best where the view is
       return;
     }
     this.closeSwitcher();
     const picked = mode === 'search' ? this.selectedText() : '';
     if (picked && !picked.includes('\n')) this.query = picked;
-    else if (!this.palette || this.palette === 'line') this.query = '';   // changing between these two keeps what was typed
+    else if (!this.palette || this.inPlace()) this.query = '';   // changing between these two keeps what was typed
     this.palette = mode;
     this.index = new ProjectFiles(root.path);   // listed again every time: files come and go
     this.requery();
@@ -1648,6 +1667,87 @@ export class App {
     this.hitScroll = 0;
     this.scanned = 0;
     if (this.palette === 'files') this.rank();
+    if (this.palette === 'symbols') this.rankSymbols();
+  }
+
+  /**
+   * What the file declares that fits the query, best first; with no query all of it in the file's order,
+   * with the one the view is in chosen. A row holds the name as `path`, the name of what it is inside as `text`
+   * and how deep it is as `at`.
+   */
+  private rankSymbols(): void {
+    this.listSymbols();
+    if (this.query.length === 0) {
+      this.lineBack();
+      // The one the view is in: the last that starts no lower than a third down, where a line gone to is put.
+      // At the very top of the file nothing has been passed yet.
+      this.pickSymbolAt(this.lineFrom <= 0 ? 0 : Math.floor(this.lineFrom) + this.linesInView() / 3 + 1);
+    } else if (this.hits.length > 0) this.showLine(this.hits[0].line + 1);   // what is typed shows the best fit at once
+    else this.lineBack();   // nothing fits: the file is where it was
+  }
+
+  /** With the whole file listed, choose the last row that starts at or above a line. */
+  private pickSymbolAt(line: number): void {
+    let at = -1;
+    for (let i = 0; i < this.hits.length && this.hits[i].line <= line; i++) at = i;
+    this.hitPick = Math.max(0, at);
+    this.hitScroll = Math.max(0, this.hitPick - Math.floor(PALETTE_ROWS / 2));
+    this.keepHitInView();
+  }
+
+  /** The rows of the list, without moving anything. */
+  private listSymbols(): void {
+    const q = this.query.toLowerCase().replace(/\//g, ' ');
+    const syms = this.syms;
+    const row = (s: Sym): Hit => ({ path: s.name, line: s.line, col: s.col, text: s.parent >= 0 ? syms[s.parent].name : '', at: s.depth });
+    this.hitPick = 0;
+    this.hitScroll = 0;
+    if (q.length === 0) {
+      this.hits = syms.map(row);
+      return;
+    }
+    const scored: { sym: Sym; score: number }[] = [];
+    for (let i = 0; i < syms.length; i++) {
+      const score = matchScore(syms[i].name.toLowerCase().replace(/\//g, ' '), q);   // a name is no path: a slash only parts its words
+      if (score >= 0) scored.push({ sym: syms[i], score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.sym.line - b.sym.line);
+    this.hits = scored.slice(0, HITS_MAX).map((s) => row(s.sym));
+  }
+
+  /** The file changed under the list: read it again; the row that was chosen stays chosen where it is now. */
+  private relistSymbols(doc: Document, mark: number): void {
+    const picked: Hit | undefined = this.hits[this.hitPick];
+    const scroll = this.hitScroll;
+    this.syms = outline(doc.lines, doc.language, doc.name);
+    if (!picked) {
+      this.rankSymbols();
+      return;
+    }
+    // Which of the rows of that name it was: a file may declare one name several times.
+    let nth = 0;
+    for (let i = 0; i < this.hitPick; i++) if (this.hits[i].path === picked.path && this.hits[i].text === picked.text) nth++;
+    this.listSymbols();
+    let at = -1;
+    for (let i = 0, seen = 0; i < this.hits.length && seen <= nth; i++) {
+      const h = this.hits[i];
+      if (h.path !== picked.path || h.text !== picked.text) continue;
+      at = i;
+      seen++;
+    }
+    if (at < 0) {
+      this.rankSymbols();   // it is gone: as if the list had just been asked for
+      return;
+    }
+    this.hitPick = at;
+    this.hitScroll = scroll;
+    this.keepHitInView();
+    // The file showed that row: it shows it still. A line picked out before the list opened is left alone.
+    if (mark === picked.line) this.showLine(this.hits[at].line + 1);
+  }
+
+  private linesInView(): number {
+    return this.lineH > 0 ? this.codeViewH() / this.lineH : 0;
   }
 
   /** The files whose names fit the query, best first; with no query, the files shown before this one. */
@@ -1753,6 +1853,12 @@ export class App {
       const cx = this.codeX + (this.w - this.codeX) / 2;
       return { x: Math.round(Math.max(this.px(24), cx - lw / 2)), y: this.codeTop + this.px(12), w: lw, h: inputH, inputH, rowH, pad, shown: 0 };
     }
+    if (this.palette === 'symbols') {
+      // At the right of the code, which stays in sight and moves to what is chosen in the list.
+      const sw = Math.min(this.px(340), this.w - this.px(48));
+      const x = Math.round(Math.max(this.px(24), this.w - sw - this.px(26)));
+      return { x, y: this.codeTop + this.px(12), w: sw, h: inputH + (shown > 0 ? shown * rowH + pad * 2 : 0), inputH, rowH, pad, shown };
+    }
     return {
       x: Math.round((this.w - w) / 2), y: Math.min(this.px(90), Math.round(this.h * 0.12)),
       w, h: inputH + (shown > 0 ? shown * rowH + pad * 2 : 0), inputH, rowH, pad, shown,
@@ -1787,6 +1893,29 @@ export class App {
       L.text(FONT_CODE, ':', b.x + this.px(16), ty, C.faint);
       this.field(L, FONT_CODE, this.query, b.x + this.px(30), ty, b.x + b.w - totalW - this.px(16), b.y + this.px(13), b.inputH - this.px(26));
       L.text(FONT_CODE, total, b.x + b.w - totalW, ty, C.faint);
+      return;
+    }
+    if (this.palette === 'symbols') {
+      L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
+      L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
+      const ty = this.uiTop(b.y, b.inputH, FONT_UI);
+      this.field(L, FONT_UI, this.query, b.x + this.px(16), ty, b.x + b.w - this.px(16), b.y + this.px(13), b.inputH - this.px(26));
+      if (b.shown > 0) L.rect(b.x, b.y + b.inputH - 1, b.w, 1, C.panelEdge);
+      const x = b.x + b.pad, w = b.w - b.pad * 2;
+      const right = x + w - this.px(12);
+      const listed = this.query.length === 0;
+      const font = this.doc && this.doc.language.mode === 'markdown' ? FONT_UI : FONT_CODE;   // headings are prose
+      for (let i = 0; i < b.shown; i++) {
+        const hit = this.hits[this.hitScroll + i];
+        if (!hit) break;
+        const y = b.y + b.inputH + b.pad + i * b.rowH;
+        if (this.hitScroll + i === this.hitPick) L.rect(x, y + 1, w, b.rowH - 2, C.accent, 0.22, this.px(6));
+        const uy = this.uiTop(y, b.rowH, font);
+        // In the file's order what is inside something stands further in; picked out by name, what it is inside follows it.
+        const nameEnd = L.text(font, hit.path, x + this.px(10) + (listed ? Math.min(hit.at, 6) * this.px(14) : 0), uy, C.bright, 1, right);
+        if (!listed && hit.text) L.text(font, hit.text, nameEnd + this.px(10), uy, C.faint, 1, right);
+      }
+      this.drawHitBar(b);
       return;
     }
     L.rect(0, 0, this.w, this.h, 0x000000, C.scrim);
@@ -1833,12 +1962,16 @@ export class App {
         L.text(FONT_CODE, hit.text, textX, cy, C.dim, 1, right);
       }
     }
-    if (this.hits.length > b.shown && b.shown > 0) {
-      const track = b.shown * b.rowH;
-      const bh = Math.max(this.px(20), Math.round((track * b.shown) / this.hits.length));
-      const by = b.y + b.inputH + b.pad + Math.round(((track - bh) * this.hitScroll) / (this.hits.length - b.shown));
-      L.rect(b.x + b.w - this.px(5), by, this.px(3), bh, C.hover, 0.3, this.px(2));
-    }
+    this.drawHitBar(b);
+  }
+
+  /** How far down the list the rows shown are. */
+  private drawHitBar(b: Box & { inputH: number; rowH: number; pad: number; shown: number }): void {
+    if (this.hits.length <= b.shown || b.shown <= 0) return;
+    const track = b.shown * b.rowH;
+    const bh = Math.max(this.px(20), Math.round((track * b.shown) / this.hits.length));
+    const by = b.y + b.inputH + b.pad + Math.round(((track - bh) * this.hitScroll) / (this.hits.length - b.shown));
+    this.over.rect(b.x + b.w - this.px(5), by, this.px(3), bh, C.hover, 0.3, this.px(2));
   }
 
   /** Go to a row of the palette: the file, and for a search hit the line, with the word marked as find marks it. */
@@ -1849,6 +1982,13 @@ export class App {
     const q = this.query;
     const line = this.asked().line;
     if (!root) return;
+    if (this.palette === 'symbols') {
+      if (!hit) return;
+      this.closePalette(true);
+      this.showLine(hit.line + 1);
+      this.focus = 'code';
+      return;
+    }
     if (!hit) {
       if (line > 0 && this.asked().name.length === 0 && this.doc && this.doc.isText) {
         this.closePalette();
@@ -2750,6 +2890,7 @@ export class App {
     else if (name === 'ArrowDown' || name === 'ArrowUp') {
       this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + (name === 'ArrowDown' ? 1 : -1)));
       this.keepHitInView();
+      if (this.palette === 'symbols' && this.hits[this.hitPick]) this.showLine(this.hits[this.hitPick].line + 1);
     } else {
       const next = typed(this.query, name);
       if (next === null) return;
@@ -2770,7 +2911,10 @@ export class App {
         this.hitScroll += dy > 0 ? 1 : -1;
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
         this.hitScroll = Math.max(0, Math.min(most, this.hitScroll));
-        this.hitPick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
+        const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
+        // The row chosen is always in sight, and the file shows what is chosen.
+        if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
+        this.hitPick = pick;
       }
       return;
     }
@@ -2893,11 +3037,11 @@ export class App {
       else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }
       return;
     }
-    if (id === CMD_GO_TO_FILE || id === CMD_SEARCH || id === CMD_GO_TO_LINE) {
-      const mode = id === CMD_SEARCH ? 'search' : id === CMD_GO_TO_LINE ? 'line' : 'files';
+    if (id === CMD_GO_TO_FILE || id === CMD_SEARCH || id === CMD_GO_TO_LINE || id === CMD_GO_TO_SYMBOL) {
+      const mode = id === CMD_SEARCH ? 'search' : id === CMD_GO_TO_LINE ? 'line' : id === CMD_GO_TO_SYMBOL ? 'symbols' : 'files';
       if (this.palette === mode) this.closePalette();
       else {
-        if (this.palette === 'line') this.closePalette();
+        if (this.inPlace()) this.closePalette();
         this.openPalette(mode);
       }
       return;
