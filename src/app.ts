@@ -204,12 +204,21 @@ const PALETTE_ROWS = 12;
 
 /** Whether a character is part of a word of code: a letter, a digit, _ or $. */
 /**
- * A letter for find's whole words: the letters of names, and letters of the alphabets that have capitals.
- * Marks, signs and the characters of scripts written without spaces end a word, as a space does.
+ * A letter for find's whole words: the letters of names, and past ASCII every character but those that end a
+ * word as a space does: marks and signs, and the characters of the scripts that are written without spaces.
  */
 function isFindLetter(c: number): boolean {
   if (c < 128) return isWordCode(c);
-  return (c >= 0xc0 && c <= 0x24f && c !== 0xd7 && c !== 0xf7) || (c >= 0x370 && c <= 0x52f);
+  if (c < 0xc0) return c === 0xaa || c === 0xb5 || c === 0xba;   // of Latin-1's signs, the three that are letters
+  if (c === 0xd7 || c === 0xf7 || c === 0x37e || c === 0x387) return false;   // times, divided by, the Greek marks
+  if (c === 0x5be || c === 0x5c3 || c === 0x60c || c === 0x61b || c === 0x61f || c === 0x6d4 || c === 0x964 || c === 0x965) return false;
+  if (c >= 0x2000 && c <= 0x2bff) return false;   // punctuation, arrows, signs of mathematics, shapes
+  if (c >= 0x2e00 && c <= 0xa4cf) return false;   // more punctuation; Chinese, Japanese and Yi
+  if (c >= 0xd800 && c <= 0xdfff) return false;   // halves of characters past the first plane: pictures mostly
+  if (c >= 0xf900 && c <= 0xfaff) return false;
+  if (c >= 0xfe10 && c <= 0xfe6f) return false;
+  if (c >= 0xff00 && c <= 0xffef) return false;   // the full-width forms
+  return true;
 }
 
 function isWordCode(c: number): boolean {
@@ -1172,7 +1181,7 @@ export class App {
   }
 
   private findField(): { x: number; y: number; w: number; h: number } {
-    const w = Math.min(this.px(326), Math.max(this.px(166), this.w - this.codeX - this.px(32)));
+    const w = Math.min(this.px(280), Math.max(this.px(120), this.w - this.codeX - this.px(32)));
     const h = this.px(26);
     return { x: this.w - w - this.px(10), y: this.tabH + Math.round((this.barH - h) / 2), w, h };
   }
@@ -2694,8 +2703,9 @@ export class App {
       const first = this.findChoice(1);
       let count = this.findQuery ? `${this.matchIndex + 1}/${this.matches.length}` : '';
       let countW = count ? B.measure(FONT_UI, count) + this.px(10) : 0;
-      // In a field with little room the count gives way to what is being typed.
-      if (first.x - countW - this.px(8) < f.x + this.px(9) + this.px(48)) { count = ''; countW = 0; }
+      // In a narrow field the count gives way to what is being typed (by the field's width, not by the count's:
+      // it does not come and go as its digits change).
+      if (f.w < this.px(220)) { count = ''; countW = 0; }
       const fy = this.uiTop(f.y, f.h, FONT_UI);
       const textEnd = first.x - countW - this.px(8);
       if (active && !this.palette) this.field(B, FONT_UI, this.findQuery, f.x + this.px(9), fy, textEnd, f.y + this.px(6), f.h - this.px(12));
