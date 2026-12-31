@@ -160,7 +160,7 @@ let app: App | null = null;
 let atlas: GlyphAtlas | null = null;
 let win: Window | null = null;
 let wantPick = false;
-let startW = 1, startH = 1, startScale = 1;
+let startW = 1, startH = 1, startScale = 1, startDark = true;
 
 const hostApp: HostApp = {
   setTitle(title) { win?.setTitle(title); },
@@ -185,6 +185,9 @@ class Viewer extends Scene {
   create() {
     atlas = new GlyphAtlas(this, hostText);
     app = new App(this, atlas, hostApp, startW, startH, startScale);
+    // Before the first frame is drawn, so that a light window never shows a dark one.
+    app.setTheme(startDark);
+    app.setWrap(wrapLines);
   }
   update() {
     if (!app || !atlas) return;
@@ -195,7 +198,7 @@ class Viewer extends Scene {
 }
 
 function start(layer: number, width: number, height: number, scale: number, dark = true): Game {
-  startW = width; startH = height; startScale = scale;
+  startW = width; startH = height; startScale = scale; startDark = dark;
   const gpu = openGpu({ layer, width, height });
   return new Game({
     type: WEBGPU, canvas: createStubCanvas(width, height) as any, gpuDevice: gpu.device, gpuContext: gpu.context, gpuFormat: gpu.format,
@@ -321,8 +324,6 @@ function run(startPath: string): void {
   persist = true;
   const game = start(w.layer, w.width, w.height, w.scale, w.dark);
   frame(game, performance.now());   // creates the scene, so `app` exists from here on
-  app?.setTheme(w.dark);
-  app?.setWrap(wrapLines);
   if (windowIndex > 0) w.moveBy(28 * (windowIndex % 10), 28 * (windowIndex % 10));
   const first = startPath || (windowIndex > 0 ? '' : remembered());
   if (first) openPath(first);
@@ -355,7 +356,7 @@ function run(startPath: string): void {
       resizeGpu(e.width, e.height);
       game.scale.resize(e.width, e.height);
       app.resize(e.width, e.height, e.scale);
-    } else if (e.type === 'appearance') app.setTheme(e.dark);
+    } else if (e.type === 'appearance') app.setTheme(w.dark);   // as it is now: the event may be older than a choice made since
     else if (e.type === 'drop') app.setDropping(e.over);
     else if (e.type === 'open') { app.setDropping(false); openPath(e.path); }
     else if (e.type === 'close') { saveSession(true); w.close(); process.exit(0); }

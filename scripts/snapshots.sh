@@ -41,7 +41,7 @@ shot wrap-code "$ROOT/scripts/snapshots.sh" --do command=22 --do wheel=0,600 --d
 shot wrap-find "$ROOT/README.md" --do command=22 --do command=7 --do type=the
 shot light "$ROOT/src/app.ts" --do look=light --do wheel=0,2400 --do down=900,400 --do move=1500,640 --do up=1500,640
 shot light-wrap "$ROOT/AGENTS.md" --do look=light --do command=22
-shot light-tabs "$ROOT" --do look=light --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do menu=1240,40 --do move=1300,100
+shot light-tabs "$ROOT" --do look=light --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do menu=1080,40 --do move=1140,100
 shot light-search "$ROOT" --do look=light --do command=17 --do type=scroll --do wait=40 --do key=ArrowDown
 shot light-find "$ROOT/src/app.ts" --do look=light --do command=7 --do type=scroll --do command=8
 shot light-welcome --do look=light --do "recent=$ROOT" --do "recent=$ROOT/src" --do "recent=$HOME"

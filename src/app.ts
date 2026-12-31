@@ -66,6 +66,10 @@ interface Theme {
   /** Laid over a surface at a low alpha to light it up; also the colour of text that is set back a little. */
   hover: number;
   selection: number; folder: number; folderIcon: number; match: number; bad: number;
+  /** How strongly a match of find is marked: the current one, and the others. */
+  matchOn: number; matchOff: number;
+  /** File icons are coloured for a dark surface; on a light one each is this much of itself. */
+  iconTone: number;
   field: number; panel: number; panelEdge: number;
   /** How dark the window gets behind a panel. */
   scrim: number;
@@ -86,7 +90,7 @@ const DARK: Theme = {
   hover: 0xb1bac4,
   selection: 0x264f78, folder: 0xd0d7de, folderIcon: 0x8aa4c0, match: 0xe3b341, bad: 0xf85149,
   field: 0x0d1117, panel: 0x1c2128, panelEdge: 0x363d47,
-  scrim: 0.3,
+  scrim: 0.3, matchOn: 0.6, matchOff: 0.22, iconTone: 1,
   tokens: tokenColors(0xc9d1d9, {
     [T_KEYWORD]: 0xff7b72, [T_STRING]: 0xa5d6ff, [T_COMMENT]: 0x8b949e, [T_NUMBER]: 0x79c0ff, [T_TYPE]: 0xffa657,
     [T_FUNCTION]: 0xd2a8ff, [T_CONSTANT]: 0x79c0ff, [T_PUNCT]: 0xc9d1d9, [T_PROPERTY]: 0x7ee787, [T_HEADING]: 0x58a6ff,
@@ -96,12 +100,12 @@ const DARK: Theme = {
 
 const LIGHT: Theme = {
   side: 0xf6f8fa, sideHeader: 0x57606a, code: 0xffffff, bar: 0xffffff, strip: 0xeef1f4, line: 0xd8dee4,
-  text: 0x24292f, dim: 0x57606a, faint: 0x8c959f, bright: 0x0d1117,
+  text: 0x24292f, dim: 0x57606a, faint: 0x6e7781, bright: 0x0d1117,
   accent: 0x0969da, accentHot: 0x0550ae,
-  hover: 0x424a53,
-  selection: 0xb6d7ff, folder: 0x32383f, folderIcon: 0x6a93c0, match: 0xf5b800, bad: 0xcf222e,
+  hover: 0x2f363d,
+  selection: 0xb6d7ff, folder: 0x32383f, folderIcon: 0x5a84b4, match: 0xf2b200, bad: 0xcf222e,
   field: 0xffffff, panel: 0xffffff, panelEdge: 0xc8d1da,
-  scrim: 0.14,
+  scrim: 0.14, matchOn: 0.8, matchOff: 0.36, iconTone: 0.74,
   tokens: tokenColors(0x24292f, {
     [T_KEYWORD]: 0xcf222e, [T_STRING]: 0x0a3069, [T_COMMENT]: 0x6e7781, [T_NUMBER]: 0x0550ae, [T_TYPE]: 0x953800,
     [T_FUNCTION]: 0x8250df, [T_CONSTANT]: 0x0550ae, [T_PUNCT]: 0x24292f, [T_PROPERTY]: 0x116329, [T_HEADING]: 0x0550ae,
@@ -111,6 +115,13 @@ const LIGHT: Theme = {
 
 /** The colours in use: the dark or the light set. */
 let C: Theme = DARK;
+
+/** A file icon's colour on the surface in use. */
+function tone(color: number): number {
+  const k = C.iconTone;
+  if (k === 1) return color;
+  return (Math.round(((color >> 16) & 255) * k) << 16) | (Math.round(((color >> 8) & 255) * k) << 8) | Math.round((color & 255) * k);
+}
 
 
 interface Pos { line: number; col: number }
@@ -157,6 +168,13 @@ const M_CLOSE_OTHERS = 5;
 const M_COPY = 6;
 const M_SELECT_ALL = 7;
 
+/** Characters that take two cells in a fixed-width font: CJK, kana, hangul and the full-width forms. */
+function isWide(cp: number): boolean {
+  return (cp >= 0x1100 && cp < 0x1160) || (cp >= 0x2e80 && cp < 0xa4d0) || (cp >= 0xac00 && cp < 0xd7a4)
+    || (cp >= 0xf900 && cp < 0xfb00) || (cp >= 0xfe30 && cp < 0xfe50) || (cp >= 0xff00 && cp < 0xff61)
+    || (cp >= 0xffe0 && cp < 0xffe7) || (cp >= 0x20000 && cp < 0x40000);
+}
+
 /** One row of the menu under the pointer; id 0 is a dividing line. */
 interface MenuItem { label: string; id: number }
 
@@ -167,6 +185,7 @@ const PALETTE_ROWS = 12;
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select';
 
 export class App {
+  private readonly scene: Scene;
   private readonly atlas: GlyphAtlas;
   private readonly host: HostApp;
   private readonly side: Layer;
@@ -200,7 +219,7 @@ export class App {
   /** A line picked out by going to it; -1 for none. */
   private markLine = -1;
   /** Where the view was when the go-to-line field opened, to return to on Escape. */
-  private lineFrom = 0;
+  private lineFrom = 0;   // as top() gives it
   private lineFromX = 0;
   private sideW = 0;
   private sideVisible = true;
@@ -260,6 +279,7 @@ export class App {
   private scrollbar = 0;
 
   constructor(scene: Scene, atlas: GlyphAtlas, host: HostApp, w: number, h: number, scale: number) {
+    this.scene = scene;
     this.atlas = atlas;
     this.host = host;
     this.side = new Layer(scene, atlas, 0);
@@ -300,7 +320,6 @@ export class App {
       this.treeScroll = Math.round(this.treeScroll * ratio);
       this.tabScroll = Math.round(this.tabScroll * ratio);
       this.scaleTabs(ratio);
-      this.lineFrom = Math.round(this.lineFrom * ratio);
       this.lineFromX = Math.round(this.lineFromX * ratio);
       this.applyFonts();
     }
@@ -314,7 +333,7 @@ export class App {
   setWrap(on: boolean): void {
     this.wrap = on;
     if (on) {
-      this.scrollX = 0;
+      if (this.doc && this.doc.isText) this.scrollX = 0;
       for (const t of this.tabs) if (!t.doc.picture) t.scrollX = 0;
     }
     this.layout();
@@ -323,6 +342,9 @@ export class App {
   /** Draw with the dark or the light colours. */
   setTheme(dark: boolean): void {
     C = dark ? DARK : LIGHT;
+    // What shows where two panes meet, and while the window grows, is the scene's own background.
+    const camera = this.scene.cameras ? this.scene.cameras.main : null;
+    if (camera) camera.setBackgroundColor(C.code);
   }
 
   // ---- opening things ------------------------------------------------------------------------------------------
@@ -438,7 +460,7 @@ export class App {
       if (t.doc.path.includes('\n') || t.doc.path.includes('\t')) continue;   // such a name does not fit a line
       if (i === this.tabAt) out[0] = String(out.length - 1);
       const top = i === this.tabAt ? this.top() : t.top;
-      out.push(`${t.kept ? 1 : 0}\t${t.doc.picture ? 0 : Math.floor(top)}\t${t.doc.path}`);
+      out.push(`${t.kept ? 1 : 0}\t${t.doc.picture ? 0 : Math.round(top * 1000) / 1000}\t${t.doc.path}`);
     }
     return out.join('\n');
   }
@@ -843,12 +865,20 @@ export class App {
     if (!this.findOpen || !doc || !doc.isText || q.length === 0) return;
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
       const line = fold(doc.lines[i]);
-      for (let at = line.indexOf(q); at >= 0; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
+      for (let at = line.indexOf(q); at >= 0 && this.matches.length < 20000; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
     }
     if (jump && this.matches.length > 0) {
       // Start from the first match at or below the top of the view, so typing does not throw the reader far away.
-      const top = this.map.lineAt(Math.floor(this.scrollY / (this.lineH || 1)));
-      const at = this.matches.findIndex((m) => m.line >= top);
+      // (By row: a folded line can be taller than the pane, with its start far above it.)
+      const top = Math.floor(this.scrollY / (this.lineH || 1));
+      const map = this.map;
+      let lo = 0, hi = this.matches.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        const m = this.matches[mid];
+        if (map.firstRow(m.line) + rowOfCol(map.rowsIn(m.line), m.col) < top) lo = mid + 1; else hi = mid;
+      }
+      const at = lo < this.matches.length ? lo : -1;
       this.showMatch(at >= 0 ? at : 0);
     }
   }
@@ -929,10 +959,19 @@ export class App {
   private fold(): void {
     const doc = this.doc && this.doc.isText ? this.doc : null;
     const map = this.map;
-    const cols = doc && this.wrap ? Math.max(20, Math.floor((this.codeViewW() - this.px(4) - this.px(18)) / this.cell)) : 0;
+    const cols = doc && this.wrap ? Math.max(4, Math.floor((this.codeViewW() - this.px(4) - this.px(18)) / this.cell)) : 0;
     if (map.doc === doc && map.cols === cols && map.cell === this.cell && map.lineH === this.lineH) return;
     const top = doc && map.doc === doc ? this.top() : -1;
-    map.build(doc, doc ? doc.lines : [], cols, this.cell, this.lineH, (cp) => (cp < 127 ? 1 : this.atlas.get(FONT_CODE, cp).advance / this.cell));
+    // Widths for folding come from the kind of character, not from each glyph: measuring a glyph draws it into
+    // the atlas, and a file can hold far more distinct characters than are ever on screen.
+    let wide = 0, emoji = 0;
+    const cellsOf = (cp: number): number => {
+      if (cp < 0x1100) return 1;
+      if (cp >= 0x1f000 && cp < 0x20000) return emoji || (emoji = this.atlas.get(FONT_CODE, 0x1f600).advance / this.cell);
+      if (isWide(cp)) return wide || (wide = this.atlas.get(FONT_CODE, 0x4e2d).advance / this.cell);
+      return 1;
+    };
+    map.build(doc, doc ? doc.lines : [], cols, this.cell, this.lineH, cellsOf);
     if (top >= 0) this.scrollY = this.yOfTop(top);
   }
 
@@ -948,7 +987,7 @@ export class App {
     const row = Math.max(0, this.scrollY / map.lineH);
     const line = map.lineAt(Math.floor(row));
     const into = (row - map.firstRow(line)) / map.rowsOf(line);
-    return line + Math.max(0, Math.min(0.999, into));
+    return line + Math.max(0, Math.min(1 - 1e-9, into));
   }
 
   /** The scroll position that puts top() there. */
@@ -1203,7 +1242,7 @@ export class App {
       this.palette = mode;
       this.index = null;
       this.query = '';
-      this.lineFrom = this.scrollY;
+      this.lineFrom = this.top();
       this.lineFromX = this.scrollX;
       this.requery();
       return;
@@ -1294,7 +1333,7 @@ export class App {
   private lineBack(): void {
     this.markLine = -1;
     this.scrollX = this.lineFromX;
-    this.scrollY = this.lineFrom;
+    this.scrollY = this.yOfTop(this.lineFrom);
     this.clampScroll();
   }
 
@@ -1396,7 +1435,7 @@ export class App {
       const name = hit.path.slice(slash + 1);
       const look = iconFor(name, false, false);
       const uy = this.uiTop(y, b.rowH, FONT_UI);
-      L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), look.color);
+      L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
       if (hit.line < 0) {
         const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.bright, 1, right);
         if (slash > 0) L.text(FONT_UI, hit.path.slice(0, slash), nameEnd + this.px(10), uy, C.faint, 1, right);
@@ -1489,7 +1528,7 @@ export class App {
       const ty = this.uiTop(y, this.rowH, FONT_UI);
       if (n.dir) L.text(FONT_UI, n.open ? '▾' : '▸', x, ty, C.faint);
       const look = iconFor(n.name, n.dir, n.open);
-      L.icon(look.icon, x + this.px(15), y + Math.round((this.rowH - this.atlas.iconSize) / 2), look.color);
+      L.icon(look.icon, x + this.px(15), y + Math.round((this.rowH - this.atlas.iconSize) / 2), n.dir ? C.folderIcon : tone(look.color));
       const color = selected ? C.bright : n.dir ? C.folder : n.name.startsWith('.') ? C.dim : C.text;
       L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, W);
     }
@@ -1587,7 +1626,7 @@ export class App {
       if (right - 1 >= x0) B.rect(right - 1, on ? 0 : this.px(10), 1, on ? H : H - this.px(20), C.line);
       const look = iconFor(t.doc.name, false, false);
       const ix = b.x + this.px(12);
-      if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), look.color, on || hot ? 1 : 0.7);
+      if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), tone(look.color), on || hot ? 1 : 0.7);
       const c = this.closeBox(b);
       const closing = on || hot;
       // A tab that is not kept has its name set back, as it is about to be replaced.
@@ -1768,7 +1807,9 @@ export class App {
 
         for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
           const col = this.matches[mi].col;
-          this.band(line, rows, col, col + qn, false, r0, r1, y0, originX, 1, C.match, mi === this.matchIndex ? 0.6 : 0.22, this.px(3));
+          if (r1 < count && col >= rows.starts[r1]) continue;   // on a row below the pane
+          if (r0 > 0 && col + qn <= rows.starts[r0]) continue;   // on a row above it
+          this.band(line, rows, col, col + qn, false, r0, r1, y0, originX, 1, C.match, mi === this.matchIndex ? C.matchOn : C.matchOff, this.px(3));
         }
 
         if (sel && i >= sel[0].line && i <= sel[1].line) {

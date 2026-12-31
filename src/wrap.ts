@@ -152,7 +152,10 @@ export class WrapMap {
 /** The row of `rows` a character index is on. */
 export function rowOfCol(rows: Rows, col: number): number {
   const s = rows.starts;
-  let r = s.length - 1;
-  while (r > 0 && s[r] > col) r--;
-  return r;
+  let lo = 0, hi = s.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (s[mid] <= col) lo = mid; else hi = mid - 1;
+  }
+  return lo;
 }
