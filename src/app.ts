@@ -526,10 +526,25 @@ export class App {
   /** Take a row of the welcome list or of the switcher. */
   private choose(index: number): void {
     const rows = this.tree.root ? this.switcherBox().rows : this.welcome().rows;
-    this.switcher = false;
+    this.closeSwitcher();
     if (index < 0) return;
-    if (index < rows.length) this.openPath(rows[index]);
-    else this.host.pickFolder();
+    if (index >= rows.length) this.host.pickFolder();
+    else if (isDirectory(rows[index])) this.openPath(rows[index]);
+    else {
+      // The folder is gone (deleted, or its disk is not attached): the list is read again without it.
+      this.recents = this.host.recent();
+      this.pick = -1;
+    }
+  }
+
+  private closeSwitcher(): void {
+    if (!this.switcher) return;
+    this.switcher = false;
+    this.pick = -1;
+    // The pointer did not hover anything while the panel was open.
+    this.hoverRow = this.rowAt(this.mx, this.my);
+    this.hoverHead = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.headBox(), this.mx, this.my);
+    this.host.setCursor(this.hoverHead ? 1 : 0);
   }
 
   private drawEmpty(): void {
@@ -809,7 +824,10 @@ export class App {
       this.hoverRow = -1;
       this.hoverButton = false;
       this.hoverHead = false;
-      if (!this.tree.root) this.pick = -1;
+      if (!this.tree.root) {
+        this.pick = -1;
+        this.recents = this.host.recent();   // another window may have opened a folder meanwhile
+      }
       this.mx = this.my = -1;
       return;
     }
@@ -927,6 +945,7 @@ export class App {
 
   wheel(x: number, y: number, dx: number, dy: number): void {
     this.layout();
+    if (this.switcher) return;
     if (this.tree.root && this.sideVisible && x < this.sideW) this.treeScroll += dy;
     else if (this.doc) {
       this.scrollX += dx;
@@ -948,7 +967,7 @@ export class App {
     }
     if (this.switcher || !this.tree.root) {
       const count = this.tree.root ? this.switcherBox().rows.length + 1 : this.welcome().rows.length;
-      if (name === 'Escape') this.switcher = false;
+      if (name === 'Escape') this.closeSwitcher();
       else if (name === 'ArrowDown' && count > 0) this.pick = Math.min(count - 1, this.pick + 1);
       else if (name === 'ArrowUp' && count > 0) this.pick = Math.max(0, this.pick - 1);
       else if (name === 'Enter' && this.pick >= 0) this.choose(this.pick);
@@ -1018,7 +1037,7 @@ export class App {
 
   command(id: number): void {
     if (id === CMD_SWITCH_PROJECT) {
-      if (this.switcher) this.switcher = false;
+      if (this.switcher) this.closeSwitcher();
       else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }
       return;
     }

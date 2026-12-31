@@ -6,7 +6,7 @@ import { open as openGpu, readPixels, resize as resizeGpu } from 'tsn:gpu';
 import { copyText, createWindow, pickPath, readImage, type Window, type WindowEvent } from 'tsn:window';
 import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 'tsn:text';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { App, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
@@ -56,8 +56,8 @@ let recentList: string[] = [];
 function isFolder(p: string): boolean {
   try { return statSync(p).isDirectory(); } catch { return false; }
 }
-function recent(): string[] {
-  if (!persist) return recentList;
+/** Every remembered folder, also those that are not there right now (a disk that is not attached comes back). */
+function recentLines(): string[] {
   let lines: string[] = [];
   try { lines = readFileSync(recentFile, 'utf8').split('\n'); } catch { /* none yet */ }
   if (lines.length === 0) {
@@ -65,13 +65,27 @@ function recent(): string[] {
     const last = remembered();
     if (last) lines = [isFolder(last) ? last : dirname(last)];
   }
-  recentList = lines.filter((p, i) => p.length > 0 && lines.indexOf(p) === i && isFolder(p));
+  return lines.filter((p, i) => p.length > 0 && lines.indexOf(p) === i);
+}
+function recent(): string[] {
+  if (persist) recentList = recentLines().filter(isFolder);
   return recentList;
 }
 function opened(folder: string): void {
-  recentList = [folder, ...recent().filter((p) => p !== folder)].slice(0, RECENT_MAX);
-  if (!persist) return;
-  try { mkdirSync(stateDir, { recursive: true }); writeFileSync(recentFile, recentList.join('\n') + '\n'); } catch { /* not worth failing over */ }
+  if (!persist) {
+    recentList = [folder, ...recentList.filter((p) => p !== folder)];
+    return;
+  }
+  remember(folder);
+  if (folder.includes('\n')) return;   // one path per line
+  const all = [folder, ...recentLines().filter((p) => p !== folder)].slice(0, RECENT_MAX);
+  try {
+    // Written beside the file and moved over it, so that another window never reads half a list.
+    mkdirSync(stateDir, { recursive: true });
+    const draft = `${recentFile}.${process.pid}`;
+    writeFileSync(draft, all.join('\n') + '\n');
+    renameSync(draft, recentFile);
+  } catch { /* not worth failing over */ }
 }
 
 // ---- the stage ------------------------------------------------------------------------------------------------------

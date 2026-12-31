@@ -72,9 +72,9 @@ export function iconPixels(kind: number, size: number, pad: number): Uint8Array 
 
 const FOLDER_COLOR = 0x8aa4c0;
 const PLAIN = 0x8b949e;
-const BY_EXT: Record<string, number> = {};
+const BY_EXT = new Map<string, number>();
 function ext(color: number, names: string): void {
-  for (const n of names.split(' ')) BY_EXT[n] = color;
+  for (const n of names.split(' ')) BY_EXT.set(n, color);
 }
 ext(0x4a9eed, 'ts tsx mts cts');
 ext(0xe3c04a, 'js jsx mjs cjs');
@@ -98,5 +98,5 @@ export function iconFor(name: string, dir: boolean, open: boolean): { icon: numb
   const e = dot > 0 ? name.slice(dot + 1).toLowerCase() : '';
   if (IMAGE_EXT.has(e)) return { icon: ICON_IMAGE, color: 0x4ac26b };
   if (TEXT_EXT.has(e) || /^(readme|license|licence|notice|changelog)$/i.test(name)) return { icon: ICON_TEXT, color: 0x9fb1c4 };
-  return { icon: ICON_FILE, color: BY_EXT[e] ?? (name.startsWith('.') ? 0x6e7681 : PLAIN) };
+  return { icon: ICON_FILE, color: BY_EXT.get(e) ?? (name.startsWith('.') ? 0x6e7681 : PLAIN) };
 }
