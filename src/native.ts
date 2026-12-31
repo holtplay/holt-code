@@ -278,6 +278,9 @@ function run(startPath: string): void {
     if (app && app.busy) w.requestFrame();
   };
   setInterval(() => { if (app && app.poll()) w.requestFrame(); }, 1000);
+  // A frame drawn before the window is on screen may never be shown, and nothing asks for another until there is
+  // input: draw again a few times while the window comes up.
+  for (const ms of [60, 250, 800]) setTimeout(() => w.requestFrame(), ms);
 }
 
 const args = process.argv.slice(2);
