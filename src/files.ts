@@ -230,6 +230,8 @@ export class ProjectFiles {
   readonly root: string;
   /** Paths below the root, with forward slashes. Grows until done. */
   readonly files: string[] = [];
+  /** The same paths in lower case, for matching. */
+  readonly lower: string[] = [];
   done = false;
   private readonly pending: string[] = [''];
 
@@ -253,7 +255,7 @@ export class ProjectFiles {
         const r = rel ? rel + '/' + e.name : e.name;
         // Links to folders are not followed: they can loop.
         if (e.isDirectory()) this.pending.push(r);
-        else if (e.isFile() || (e.isSymbolicLink() && !isDirectory(join(this.root, r)))) this.files.push(r);
+        else if (e.isFile() || (e.isSymbolicLink() && !isDirectory(join(this.root, r)))) { this.files.push(r); this.lower.push(r.toLowerCase()); }
       }
       if (this.files.length >= FILES_MAX) this.done = true;
     }
@@ -284,7 +286,7 @@ export function matchScore(path: string, query: string): number {
       score += wordStart(path, next) ? 12 : run > 0 ? 6 + run : 1;
       at = next;
     }
-    if (ok) return score - path.length * 0.05;
+    if (ok) return Math.max(0, score - path.length * 0.05);
   }
   return -1;
 }
@@ -302,7 +304,22 @@ export interface Hit {
 
 const SEARCH_MAX_BYTES = 2 * 1024 * 1024;
 
-/** Lines of one file that contain `query` (lower case), the first match of each line. */
+/** Lower case for comparing, but only where that keeps every character in its place (columns must stay true). */
+export function fold(text: string): string {
+  const low = text.toLowerCase();
+  return low.length === text.length ? low : text;
+}
+
+function snippet(rel: string, line: number, text: string, start: number, at: number, end: number): Hit {
+  let first = start;
+  while (first < at && (text.charCodeAt(first) === 32 || text.charCodeAt(first) === 9)) first++;
+  const cut = at - first > 40;
+  const from = cut ? at - 24 : first;
+  const shown = text.slice(from, Math.min(end, from + 240)).replace(/[\t\r]/g, ' ');
+  return { path: rel, line, col: at - start, text: (cut ? '…' : '') + shown, at: at - from + (cut ? 1 : 0) };
+}
+
+/** Lines of one file that contain `query` (already folded), the first match of each line. */
 export function searchFile(root: string, rel: string, query: string, max: number): Hit[] {
   const out: Hit[] = [];
   if (IMAGE_NAME.test(rel)) return out;
@@ -316,21 +333,26 @@ export function searchFile(root: string, rel: string, query: string, max: number
   }
   if (buf.subarray(0, 8192).includes(0)) return out;
   const text = buf.toString('utf8');
-  let low = text.toLowerCase();
-  if (low.length !== text.length) low = text;   // columns must stay those of the text
+  const low = text.toLowerCase();
+  if (low.length !== text.length) {
+    // Some character changes length in lower case: fold line by line, as find in a file does.
+    let start = 0;
+    for (let line = 0; start <= text.length && out.length < max; line++) {
+      let end = text.indexOf('\n', start);
+      if (end < 0) end = text.length;
+      const at = fold(text.slice(start, end)).indexOf(query);
+      if (at >= 0) out.push(snippet(rel, line, text, start, start + at, end));
+      start = end + 1;
+    }
+    return out;
+  }
   let at = low.indexOf(query);
   let line = 0, start = 0;
   while (at >= 0 && out.length < max) {
     for (let nl = text.indexOf('\n', start); nl >= 0 && nl < at; nl = text.indexOf('\n', start)) { line++; start = nl + 1; }
     let end = text.indexOf('\n', at);
     if (end < 0) end = text.length;
-    const col = at - start;
-    let first = start;
-    while (first < at && (text.charCodeAt(first) === 32 || text.charCodeAt(first) === 9)) first++;
-    const cut = at - first > 40;
-    const from = cut ? at - 24 : first;
-    const shown = text.slice(from, Math.min(end, from + 240)).replace(/[\t\r]/g, ' ');
-    out.push({ path: rel, line, col, text: (cut ? '…' : '') + shown, at: at - from + (cut ? 1 : 0) });
+    out.push(snippet(rel, line, text, start, at, end));
     at = low.indexOf(query, end);
   }
   return out;

@@ -1,7 +1,7 @@
 // Holt Code: a read-only code viewer. Every pixel in the window is laid out here and drawn by @holtjs/stage.
 
 import type { Scene } from '@holtjs/stage';
-import { Document, FileTree, ProjectFiles, isDirectory, matchScore, parentOf, searchFile, stampOf, type Hit, type TreeNode } from './files.ts';
+import { Document, FileTree, ProjectFiles, fold, isDirectory, matchScore, parentOf, searchFile, stampOf, type Hit, type TreeNode } from './files.ts';
 import { ICON_CHEVRON, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
@@ -145,6 +145,7 @@ export class App {
   private index: ProjectFiles | null = null;
   /** How many files of the index the search has read. */
   private scanned = 0;
+  private rankedAt = 0;
 
   /** Files that were shown, for going back and forward. A soft entry came from walking the tree with the arrow keys. */
   private history: { path: string; scrollY: number; soft: boolean }[] = [];
@@ -272,6 +273,7 @@ export class App {
   private openFile(path: string, visit = 0): void {
     const now = this.history[this.historyAt];
     if (now && this.doc && visit !== 2) now.scrollY = this.scrollY;
+    if (visit === 0 && now && now.path === path) now.soft = false;
     if (visit !== 2 && !(now && now.path === path)) {
       this.history.length = this.historyAt + 1;
       if (visit === 1 && now && now.soft) { now.path = path; now.scrollY = 0; }
@@ -306,6 +308,7 @@ export class App {
     const now = this.history[this.historyAt];
     if (now && this.doc) now.scrollY = this.scrollY;
     this.historyAt += dir;
+    to.soft = false;
     const y = to.scrollY;
     this.openFile(to.path, 2);
     this.layout();
@@ -329,9 +332,17 @@ export class App {
     const stamp = stampOf(doc.path);
     if (stamp === '' || stamp === doc.stamp) return;   // a file that is gone stays as it was read
     const x = this.scrollX, y = this.scrollY;
+    const was = this.matches[this.matchIndex];
     this.doc = Document.open(doc.path, (p) => this.host.readImage(p));
     this.selA = this.selB = null;
+    if (this.drag === 'select') this.drag = null;
+    if (!this.doc.isText) this.closeFind();
     this.search(false);
+    if (was) {
+      // Stay on the match that was current, or the next one after where it was.
+      const at = this.matches.findIndex((m) => m.line > was.line || (m.line === was.line && m.col >= was.col));
+      this.matchIndex = at >= 0 ? at : this.matches.length - 1;
+    }
     this.layout();
     this.scrollX = x;
     this.scrollY = y;
@@ -349,8 +360,6 @@ export class App {
     this.matches = [];
     this.matchIndex = -1;
     const doc = this.doc;
-    // Columns must stay those of the original text, so only fold case where folding keeps the length.
-    const fold = (t: string) => { const low = t.toLowerCase(); return low.length === t.length ? low : t; };
     const q = fold(this.findQuery);
     if (!this.findOpen || !doc || !doc.isText || q.length === 0) return;
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
@@ -643,10 +652,21 @@ export class App {
     if (!this.switcher) return;
     this.switcher = false;
     this.pick = -1;
+    this.rehover();
+  }
+
+  private closePalette(): void {
+    if (!this.palette) return;
+    this.palette = null;
+    this.rehover();
+  }
+
+  /** A panel that took the pointer is gone: what is under the pointer now? */
+  private rehover(): void {
     // The pointer did not hover anything while the panel was open.
     this.hoverRow = this.rowAt(this.mx, this.my);
     this.hoverHead = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.headBox(), this.mx, this.my);
-    this.host.setCursor(this.hoverHead ? 1 : 0);
+    this.host.setCursor(this.overDivider(this.mx) ? 2 : this.hoverHead ? 1 : this.inCode(this.mx, this.my) ? 3 : 0);
   }
 
   // ---- going to a file by name, searching the project --------------------------------------------------------------
@@ -691,13 +711,18 @@ export class App {
       return;
     }
     const scored: { path: string; score: number }[] = [];
-    for (const path of this.index.files) {
-      const score = matchScore(path.toLowerCase(), q);
-      if (score >= 0) scored.push({ path, score });
+    const { files, lower } = this.index;
+    const picked = this.hits[this.hitPick];
+    for (let i = 0; i < files.length; i++) {
+      const score = matchScore(lower[i], q);
+      if (score >= 0) scored.push({ path: files[i], score });
     }
+    this.rankedAt = Date.now();
     scored.sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : 1));
     this.hits = scored.slice(0, 60).map((s) => file(s.path));
-    this.hitPick = Math.min(this.hitPick, Math.max(0, this.hits.length - 1));
+    // A row chosen with the arrows stays chosen when more files arrive.
+    const kept = picked && this.hitPick > 0 ? this.hits.findIndex((h) => h.path === picked.path) : -1;
+    this.hitPick = kept >= 0 ? kept : 0;
     this.keepHitInView();
   }
 
@@ -713,9 +738,10 @@ export class App {
     const deadline = Date.now() + 6;
     if (!index.done) {
       index.step(deadline);
-      if (this.palette === 'files') this.rank();
+      // The list fills in while the project is being listed, a few times a second and once at the end.
+      if (this.palette === 'files' && this.query.length > 0 && (index.done || Date.now() - this.rankedAt > 150)) this.rank();
     }
-    const q = this.query.toLowerCase();
+    const q = fold(this.query);
     while (this.searching() && this.scanned < index.files.length && Date.now() < deadline) {
       for (const hit of searchFile(index.root, index.files[this.scanned++], q, 20)) this.hits.push(hit);
     }
@@ -810,7 +836,7 @@ export class App {
     const search = this.palette === 'search';
     const q = this.query;
     if (!hit || !root) return;
-    this.palette = null;
+    this.closePalette();
     this.openPath(root.path + '/' + hit.path);
     if (!search || !this.doc || !this.doc.isText) return;
     this.findQuery = q;
@@ -1121,7 +1147,7 @@ export class App {
       if (kind === POINTER_MOVE) this.host.setCursor(at >= 0 ? 1 : 0);
       else if (button === 0) {
         if (at >= 0) this.take(at);
-        else if (!this.inRect(this.paletteBox(), x, y)) this.palette = null;
+        else if (!this.inRect(this.paletteBox(), x, y)) this.closePalette();
       }
       return;
     }
@@ -1233,7 +1259,7 @@ export class App {
   }
 
   private paletteKey(name: string): void {
-    if (name === 'Escape') this.palette = null;
+    if (name === 'Escape') this.closePalette();
     else if (name === 'Enter') this.take(this.hitPick);
     else if (name === 'ArrowDown' || name === 'ArrowUp') {
       this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + (name === 'ArrowDown' ? 1 : -1)));
@@ -1251,7 +1277,6 @@ export class App {
     if (this.palette) {
       if (this.hitAt(x, y) >= 0 && dy !== 0) {
         this.hitScroll += dy > 0 ? 1 : -1;
-        this.keepHitInView();
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
         this.hitScroll = Math.max(0, Math.min(most, this.hitScroll));
         this.hitPick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
@@ -1271,7 +1296,7 @@ export class App {
   key(name: string, mods: number): void {
     this.layout();
     if ((mods & MOD_CMD) !== 0) {
-      if (this.doc && this.focus !== 'tree') {
+      if (this.doc && this.focus !== 'tree' && !this.palette && !this.switcher) {
         if (name === 'ArrowUp') this.scrollY = 0;
         else if (name === 'ArrowDown') this.scrollY = this.codeContentH();
         this.clampScroll();
@@ -1352,7 +1377,7 @@ export class App {
     }
     if (id === CMD_GO_TO_FILE || id === CMD_SEARCH) {
       const mode = id === CMD_SEARCH ? 'search' : 'files';
-      if (this.palette === mode) this.palette = null;
+      if (this.palette === mode) this.closePalette();
       else this.openPalette(mode);
       return;
     }
