@@ -97,14 +97,39 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
     out.push({ text, bold: st.bold, italic: st.italic, code, strike: st.strike, link: st.link, line, col: own && col >= 0 ? col : -1 });
   };
 
+  // The code spans of the text, as [start, end) pairs in order: a run of backticks and the next run as long.
+  const codeAt: number[] = [];
+  {
+    const runs: number[] = [];   // [position, length] of every run of backticks
+    for (let i = 0; i < s.length; i++) {
+      if (s.charCodeAt(i) !== 96) continue;
+      let len = 1;
+      while (s.charCodeAt(i + len) === 96) len++;
+      runs.push(i, len);
+      i += len - 1;
+    }
+    for (let r = 0; r < runs.length; r += 2) {
+      for (let q = r + 2; q < runs.length && runs[q] < runs[r] + REACH; q += 2) {
+        if (runs[q + 1] !== runs[r + 1]) continue;
+        codeAt.push(runs[r], runs[q] + runs[q + 1]);
+        r = q;
+        break;
+      }
+    }
+  }
+
   /** The end of a run of `ch` of length n that closes one opened at `from`; -1 when there is none. */
   const closer = (ch: string, n: number, from: number, end: number): number => {
     const mark = ch.repeat(n);
     end = Math.min(end, from + REACH);
-    let ticks = 0, counted = from;   // backticks between `from` and the candidate: odd means it is inside code
+    // Whether j is inside a code span that starts after `from`.
+    const inCode = (j: number): boolean => {
+      let lo = 0, hi = codeAt.length >> 1;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (codeAt[mid * 2] < j) lo = mid + 1; else hi = mid; }
+      return lo > 0 && codeAt[(lo - 1) * 2] >= from && codeAt[(lo - 1) * 2 + 1] > j;
+    };
     for (let j = s.indexOf(mark, from); j >= 0 && j < end; j = s.indexOf(mark, j + 1)) {
-      for (; counted < j; counted++) if (s.charCodeAt(counted) === 96) ticks++;
-      if (ticks % 2 === 1) continue;
+      if (inCode(j)) continue;
       if (s[j - 1] === '\\') continue;
       if (s[j - 1] === ' ' || s[j - 1] === '\n') continue;          // a closer hugs the text before it
       if (ch === '_' && isWordChar(s, j + n)) continue;             // snake_case is not emphasis
@@ -223,7 +248,10 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
           let to = '', after = close + 1;
           if (s[after] === '(') {
             let paren = 0, stop = -1;
-            for (let j = after, far = Math.min(end, after + REACH); j < far; j++) {
+            // As far as marks reach, or to the end of an address longer than that (a picture written into the file).
+            let run = after + 1;
+            while (run < end && s[run] !== ' ' && s[run] !== '\n') run++;
+            for (let j = after, far = Math.min(end, Math.max(after + REACH, run + 400)); j < far; j++) {
               if (s[j] === '(') paren++;
               else if (s[j] === ')' && --paren === 0) { stop = j; break; }
             }
@@ -273,7 +301,9 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
         while (s[i + n] === c) n++;
         const next = s[i + n], before = i > 0 ? s[i - 1] : undefined;
         // A mark opens when text follows it; before punctuation, only when it does not hang on a word (find*, x).
-        const opens = !isSpace(next) && (!isPunct(next) || isSpace(before) || isPunct(before)) && !(c === '_' && isWordChar(s, i - 1));
+        // (Only a Latin word counts: Chinese has no spaces to set a mark apart, 这是**「引号」**文字.)
+        const hangs = isPunct(next) && before !== undefined && /[A-Za-z0-9]/.test(before);
+        const opens = !isSpace(next) && !hangs && !(c === '_' && isWordChar(s, i - 1));
         if (opens && (c !== '~' || n === 2)) {
           const use = c === '~' ? 2 : n >= 3 ? 3 : n;
           const j = closer(c, use, i + n, end);
@@ -337,11 +367,11 @@ function cells(line: string): { text: string; col: number }[] {
 export function parse(lines: string[]): Block[] {
   const out: Block[] = [];
   const refs = new Map<string, string>();
-  let inFence = '';
+  let inFence = '', fenceIn = 0;
   for (const l of lines) {
-    const f = FENCE.exec(l.replace(/^( {0,3}> ?)+/, ''));
-    if (f && (inFence || f[1].length < 12)) {
-      if (!inFence) inFence = f[2][0];
+    const f = FENCE.exec(l.replace(/\t/g, '    ').replace(/^( {0,3}> ?)+/, ''));
+    if (f && (inFence ? f[1].length <= fenceIn + 3 : f[1].length < 12)) {
+      if (!inFence) { inFence = f[2][0]; fenceIn = f[1].length; }
       else if (f[2][0] === inFence && !f[3]) inFence = '';
       continue;
     }
@@ -379,12 +409,17 @@ export function parse(lines: string[]): Block[] {
     // A line with tabs is read with each as four spaces; its columns are then not the file's, and are not kept.
     const tabbed = line.includes('\t');
     if (tabbed) line = line.replace(/\t/g, '    ');
-    const colOf = (c: number): number => (tabbed ? -1 : c);
+    // What stands after the last tab is the same text, further left in the file by what the tabs were widened.
+    const widened = tabbed ? line.length - lines[n].length : 0;
+    const lastTab = tabbed ? lines[n].lastIndexOf('\t') : -1;
+    const colOf = (c: number): number => (!tabbed ? c : c - widened > lastTab ? c - widened : -1);
     // Quote marks come off the front; what is left is read as if it stood alone.
-    let quote = 0;
+    let quote = 0, quoteIndent = 0;
     for (;;) {
-      const m = /^ {0,3}> ?/.exec(line.slice(col));
-      if (!m) break;
+      const m = /^( *)> ?/.exec(line.slice(col));
+      // The first mark may be indented as far as the text of the list it is in.
+      if (!m || m[1].length > (quote === 0 && lists.length ? lists[lists.length - 1] + 3 : 3)) break;
+      if (quote === 0) quoteIndent = m[1].length;
       col += m[0].length;
       quote++;
     }
@@ -411,7 +446,7 @@ export function parse(lines: string[]): Block[] {
     if (open && quote > open.quote) close();   // a quote starts under a paragraph
 
     // Front matter: the first lines, between two rules, are data. Shown as they are.
-    if (n === 0 && rest === '---' && quote === 0) {
+    if (n === 0 && rest === '---' && quote === 0 && lines.length > 1 && /^([A-Za-z_][\w-]*\s*:|#)/.test(lines[1])) {
       let stop = -1;
       for (let k = 1; k < lines.length && k < 400; k++) if (/^(---|\.\.\.)\s*$/.test(lines[k])) { stop = k; break; }
       if (stop > 1) {
@@ -441,12 +476,17 @@ export function parse(lines: string[]): Block[] {
         let body = lines[n], base = 0, quoted = 0;
         for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; quoted++; } }
         if (quoted < quote) { n--; break; }   // the quote ended, and the code with it
-        const end = /^ *(`{3,}|~{3,}) *$/.exec(body);
-        if (end && end[1][0] === mark[0] && end[1].length >= mark.length) break;
+        // Tabs that indent the line count as four spaces each, as they did for the line that opened the code.
+        let lead = 0;
+        while (body[lead] === ' ' || body[lead] === '\t') lead++;
+        const tabs = body.slice(0, lead).includes('\t');
+        if (tabs) body = body.slice(0, lead).replace(/\t/g, '    ') + body.slice(lead);
+        const end = /^( *)(`{3,}|~{3,}) *$/.exec(body);
+        if (end && end[1].length <= indent + 3 && end[2][0] === mark[0] && end[2].length >= mark.length) break;
         let cut = 0;
         while (cut < indent && body[cut] === ' ') cut++;
         b.code.push(body.slice(cut));
-        b.codeCols.push(base + cut);
+        b.codeCols.push(tabs ? -1 : base + cut);
       }
       out.push(b);
       continue;
@@ -479,8 +519,12 @@ export function parse(lines: string[]): Block[] {
 
     const item = ITEM.exec(rest);
     // In the middle of a paragraph only a bullet with text, or the number 1, starts a list: "in\n2011. It" does not.
-    if (item && (!open || open.kind !== 'para' || (item[4] !== '' && (!/\d/.test(item[2]) || /^1[.)]$/.test(item[2]))))) {
-      const indent = item[1].length;
+    // A marker with nothing after it starts a list only where nothing is open. Where a paragraph outside any list is
+    // open, or the line would start a list inside the item that is open, a number other than 1 is a number.
+    const itemIndent = item ? item[1].length + quoteIndent : 0;
+    const inner = !!open && ((open.kind === 'para' && open.depth === 0) || (open.kind === 'item' && lists.length > 0 && itemIndent >= lists[lists.length - 1] - 1));
+    if (item && (!open || (item[4] !== '' && (!inner || !/\d/.test(item[2]) || /^1[.)]$/.test(item[2]))))) {
+      const indent = itemIndent;
       // Deeper than the innermost list's text: a list inside it. Otherwise back out to the list it lines up with.
       while (lists.length > 0 && indent < lists[lists.length - 1] - 1 && !(lists.length === 1 && indent < 4)) lists.pop();
       if (lists.length > 0 && indent < lists[lists.length - 1]) lists.pop();
@@ -509,8 +553,9 @@ export function parse(lines: string[]): Block[] {
       for (let q = 0; q < quote; q++) rule = rule.replace(/^ {0,3}> ?/, '');
       if (TABLE_RULE.test(rule) && rule.includes('-') && rule.includes('|') && cells(rule).length === cells(rest).length) {
         close();   // a table may follow a line of text directly
-        const b = block('table', n, quote, 0);
-        lists = [];
+        const tableLead = rest.length - rest.trimStart().length + quoteIndent;
+        while (lists.length > 0 && tableLead < lists[lists.length - 1] - 1) lists.pop();
+        const b = block('table', n, quote, lists.length);
         b.align = cells(rule).map((c) => (c.text.startsWith(':') && c.text.endsWith(':') ? 1 : c.text.endsWith(':') ? 2 : 0));
         const row = (text: string, at: number, base: number): Span[][] => {
           const r = cells(text).map((c) => inline({ text: c.text, starts: [0], lines: [at], cols: [c.col < 0 || base < 0 || lines[at].includes('\t') ? -1 : base + c.col] }, refs));
@@ -533,13 +578,14 @@ export function parse(lines: string[]): Block[] {
     if (REF.test(rest) && !open) continue;
 
     const lead = rest.length - rest.trimStart().length;
+    const depthLead = lead + quoteIndent;   // a quote inside an item stands as deep as its mark
     if (open) {
       // More of the paragraph or item that is open.
       add(rest.trimStart(), n, colOf(col + lead));
       continue;
     }
     // Text that lines up under an item belongs to its list; anything else ends the lists.
-    while (lists.length > 0 && lead < lists[lists.length - 1] - 1) lists.pop();
+    while (lists.length > 0 && depthLead < lists[lists.length - 1] - 1) lists.pop();
     if (lists.length === 0 && lead >= 4) {
       // Indented code.
       const b = block('code', n, quote, 0);
@@ -659,7 +705,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
         b.w = px + pad - b.x;
       }
       if (sp.strike) page.boxes.push({ x: px - p.w, y: y + Math.round(lineH / 2), w: p.w, h: Math.max(1, Math.round(F.unit)), kind: B_STRIKE });
-      if (sp.link && !p.space) page.boxes.push({ x: px - p.w, y: y + Math.round(lineH / 2 + F.lineH(p.face) * 0.36), w: p.w, h: Math.max(1, Math.round(F.unit)), kind: B_UNDER });
+      if (sp.link) page.boxes.push({ x: px - p.w, y: y + Math.round(lineH / 2 + F.lineH(p.face) * 0.36), w: p.w, h: Math.max(1, Math.round(F.unit)), kind: B_UNDER });
     }
     y += lineH;
     line = [];
@@ -834,20 +880,26 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
           want[c] = Math.max(want[c], Math.ceil(cw) + 1);
         }
       }
-      const room = w - pad * 2 * n - (n + 1);
+      const line = Math.max(1, Math.round(u));
+      const room = w - pad * 2 * n - (n + 1) * line;
       let total = 0;
       for (const v of want) total += v;
       const widths = want.slice();
       if (total > room) {
+        // The narrow columns keep their width; the others share what is left equally, down to a least width.
         const least = Math.round(u * 70);
-        const fair = room / n;
-        let fixed = 0, loose = 0;
-        for (const v of want) { if (v <= fair) fixed += v; else loose += v; }
-        for (let c = 0; c < n; c++) if (want[c] > fair) widths[c] = Math.max(least, Math.floor(((room - fixed) * want[c]) / loose));
+        const order = want.map((_, c) => c).sort((p, q) => want[p] - want[q]);
+        let left = room;
+        for (let k = 0; k < n; k++) {
+          const c = order[k];
+          const share = Math.floor(left / (n - k));
+          widths[c] = Math.max(Math.min(want[c], least), Math.min(want[c], share));
+          left -= widths[c];
+        }
       }
-      let tw = n + 1;
+      let tw = (n + 1) * line;
       for (const v of widths) tw += v + pad * 2;
-      const line = Math.max(1, Math.round(u));
+      if (left + tw > page.width && tw > w + 2) page.width = left + tw;   // it could not be made to fit
       const x0 = left;
       page.boxes.push({ x: x0, y, w: tw, h: line, kind: B_LINE });
       const tableTop = y;
@@ -887,7 +939,6 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
   mark(Math.max(lineCount, page.lines.length ? page.lines[page.lines.length - 1] + 1 : 1), page.height);
   // Flowing a table's cells puts later runs above earlier ones: order by place, so that a range of y is a range of runs.
   page.runs.sort((a, b) => a.y - b.y || a.x - b.x);
-  for (const b of page.boxes) if (b.x + b.w > page.width) page.width = b.x + b.w;
   return page;
 }
 

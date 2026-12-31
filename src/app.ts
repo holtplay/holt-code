@@ -2,7 +2,7 @@
 
 import type { Scene } from '@holtjs/stage';
 import { Document, FileTree, ProjectFiles, fold, isDirectory, matchScore, parentOf, searchFile, stampOf, type Hit, type TreeNode } from './files.ts';
-import { ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
+import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
   lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Run,
@@ -389,6 +389,7 @@ export class App {
     this.preview = on;
     this.markLine = -1;
     this.hoverLink = '';
+    this.scrollX = 0;   // a page and its source do not share a place sideways
     this.layout();
     if (this.doc && this.doc.isText) this.scrollY = this.yOfTop(top);
     this.clampScroll();
@@ -1997,7 +1998,7 @@ export class App {
       const x = x0 + b.x, y = y0 + b.y;
       if (b.kind === B_CODE) L.rect(x, y, b.w, b.h, C.hover, 0.07, this.px(6));
       else if (b.kind === B_INLINE) L.rect(x, y, b.w, b.h, C.hover, 0.1, this.px(4));
-      else if (b.kind === B_QUOTE) L.rect(x, y, b.w, b.h, C.hover, 0.3, b.w / 2);
+      else if (b.kind === B_QUOTE) L.rect(x, y, b.w, b.h, C.hover, 0.3);
       else if (b.kind === B_RULE || b.kind === B_LINE || b.kind === B_HEAD) L.rect(x, y, b.w, b.h, C.line);
       else if (b.kind === B_STRIKE) L.rect(x, y, b.w, b.h, C.dim);
       else if (b.kind === B_UNDER) L.rect(x, y, b.w, b.h, C.accent, 0.45);
@@ -2005,7 +2006,7 @@ export class App {
         const edge = Math.max(1, this.px(1.5));
         L.rect(x, y, b.w, b.h, b.kind === B_BOX_DONE ? C.accent : C.dim, 1, this.px(3));
         if (b.kind === B_BOX) L.rect(x + edge, y + edge, b.w - edge * 2, b.h - edge * 2, C.code, 1, this.px(2));
-        else L.rect(x + b.w * 0.28, y + b.h * 0.28, b.w * 0.44, b.h * 0.44, C.code, 1, this.px(1));
+        else L.icon(ICON_CHECK, x + Math.round((b.w - this.atlas.iconSize) / 2), y + Math.round((b.h - this.atlas.iconSize) / 2), 0xffffff);
       }
     }
     if (this.markLine >= 0) {
