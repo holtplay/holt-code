@@ -6,6 +6,7 @@ import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER,
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
   lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Run,
+  MARK, spotAt, compareSpots, wordAround, blockAround, textBetween, type Spot,
 } from './markdown.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
@@ -196,7 +197,7 @@ const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
-type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'tab';
+type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
 
 export class App {
   private readonly scene: Scene;
@@ -294,6 +295,16 @@ export class App {
   private pageBlocks: Block[] = [];
   /** The runs of the page that show a source line as it is written, by line. */
   private pageLines = new Map<number, Run[]>();
+  private pageFaces: Faces | null = null;
+  /** What is selected on the page: from where the press was to where the pointer is. */
+  private pageA: Spot | null = null;
+  private pageB: Spot | null = null;
+  /** The link under a press, followed when the press is let go where it was. */
+  private pressLink = '';
+  /** Where the press was, and whether the pointer has left it: a hand is not still, and a press is not a drag. */
+  private pressX = 0;
+  private pressY = 0;
+  private pressMoved = false;
   private pageOf: Document | null = null;
   private pageKey = '';
   private hoverLink = '';
@@ -595,8 +606,8 @@ export class App {
     } else if (this.doc && x >= this.codeX && y >= this.tabH) {
       path = this.doc.path;
       if (this.doc.isText && y >= this.codeTop) {
-        if (this.selection()) items.push({ label: '拷贝', id: M_COPY });
-        if (!this.previewing) items.push({ label: '全选', id: M_SELECT_ALL }, { label: '', id: 0 });
+        if (this.selection() || this.pageSelection()) items.push({ label: '拷贝', id: M_COPY });
+        items.push({ label: '全选', id: M_SELECT_ALL }, { label: '', id: 0 });
       }
       items.push(...about);
     } else return;
@@ -1164,6 +1175,7 @@ export class App {
   /** Bring the page up to date with the file, the width of the pane and the size of the text; its place stays. */
   private turnPage(): void {
     if (!this.previewing) {
+      this.dropPageSelection();
       this.page = null;
       this.pageOf = null;
       this.pageBlocks = [];
@@ -1187,6 +1199,8 @@ export class App {
       },
     };
     if (this.pageOf !== doc) this.pageBlocks = parse(doc.lines);
+    this.dropPageSelection();   // its places are of the page that was
+    this.pageFaces = faces;
     this.page = setPage(this.pageBlocks, width, faces, (lines, lang) => {
       const language = languageFor('x.' + (lang || 'txt'));
       let state = 0;
@@ -1205,6 +1219,26 @@ export class App {
       if (at) at.push(r); else this.pageLines.set(r.line, [r]);
     }
     if (top >= 0) this.scrollY = Math.round(yOfLine(this.page, top));
+  }
+
+  private dropPageSelection(): void {
+    this.pageA = this.pageB = null;
+    this.pressLink = '';
+    if (this.drag === 'page') this.drag = null;
+  }
+
+  /** What is selected on the page, the earlier end first, or null. */
+  private pageSelection(): [Spot, Spot] | null {
+    const a = this.pageA, b = this.pageB;
+    if (!this.previewing || !this.page || !a || !b) return null;
+    const order = compareSpots(a, b);
+    return order === 0 ? null : order < 0 ? [a, b] : [b, a];
+  }
+
+  /** The place in the page's text nearest a point of the window. */
+  private spotOf(x: number, y: number, under = false): Spot | null {
+    if (!this.page || !this.pageFaces) return null;
+    return spotAt(this.page, this.pageFaces, x - this.pageX() + this.scrollX, y - this.codeTop + this.scrollY, under);
   }
 
   /** The run of the page under a point. */
@@ -1993,6 +2027,24 @@ export class App {
     const L = this.codeL;
     const x0 = this.pageX() - Math.round(this.scrollX), y0 = this.codeTop - Math.round(this.scrollY);
     const top = this.scrollY, bottom = this.scrollY + this.codeViewH();
+    const runs = page.runs;
+    let lo = 0, hi = runs.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= top) lo = mid + 1; else hi = mid; }
+    // What is selected lies under everything else of the page, so that the lines through and under words stay seen.
+    const picked = this.pageSelection();
+    for (let i = Math.max(0, lo - 64); picked && i < runs.length && runs[i].y <= bottom; i++) {
+      const r = runs[i];
+      if (r.y + r.h <= top || r.seq < picked[0].seq || r.seq > picked[1].seq || r.cell === MARK) continue;
+      const font = FACE_FONT[r.face];
+      const from = r.seq === picked[0].seq ? picked[0].off : 0, to = r.seq === picked[1].seq ? picked[1].off : r.text.length;
+      const tab = r.text === '\t';
+      const a = tab ? (from > 0 ? r.w : 0) : L.measure(font, r.text.slice(0, from));
+      let b = tab ? (to > 0 ? r.w : 0) : to === r.text.length ? r.w : L.measure(font, r.text.slice(0, to));
+      // To the next run of the same line when that is taken too, so that the room between them is not a hole.
+      const next = r.seq < picked[1].seq ? page.reading[r.seq + 1] : null;
+      if (next && next.y === r.y && next.cell === r.cell && next.block === r.block && next.x > r.x + b) b = next.x - r.x;
+      if (b > a) L.rect(x0 + r.x + a, y0 + r.y, b - a, r.h, C.selection, 0.85);
+    }
     for (const b of page.boxes) {
       if (b.y + b.h < top || b.y > bottom) continue;
       const x = x0 + b.x, y = y0 + b.y;
@@ -2016,9 +2068,6 @@ export class App {
       const my = lineRuns && lineRuns.length ? lineRuns[0].y : box.y, mh = lineRuns && lineRuns.length ? lineRuns[0].h : box.h;
       L.rect(x0 - this.px(14), y0 + my + this.px(3), this.px(3), mh - this.px(6), C.accent, 1, this.px(1.5));
     }
-    const runs = page.runs;
-    let lo = 0, hi = runs.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= top) lo = mid + 1; else hi = mid; }
     const matches = this.matches;
     const qn = this.findQuery.length;
     for (let i = Math.max(0, lo - 64); i < runs.length && runs[i].y <= bottom; i++) {
@@ -2361,7 +2410,11 @@ export class App {
     if (kind === POINTER_UP) {
       if (button !== 0 && this.drag) return;   // another button's release: what the main one holds stays held
       this.dropTab();
+      // A press on a link that was let go where it was follows it; one that was dragged selected text.
+      const link = this.drag === 'page' && !this.pressMoved ? this.pressLink : '';
+      this.pressLink = '';
       this.drag = null;
+      if (link) { this.follow(link); this.clampScroll(); }
       return;
     }
     if (kind === POINTER_DOWN && this.drag === 'tab') return;   // another button while a tab is in hand
@@ -2417,6 +2470,12 @@ export class App {
         // Keep the pointer's line in view while dragging past the edges.
         if (y < this.codeTop) this.scrollY -= this.lineH;
         else if (y > this.h) this.scrollY += this.lineH;
+      } else if (this.drag === 'page') {
+        if (y < this.codeTop) { this.scrollY -= this.lineH; this.pressMoved = true; }
+        else if (y > this.h) { this.scrollY += this.lineH; this.pressMoved = true; }
+        this.clampScroll();
+        if (Math.abs(x - this.pressX) + Math.abs(y - this.pressY) > this.px(4)) this.pressMoved = true;
+        if (this.pressMoved) this.pageB = this.spotOf(x, y) ?? this.pageB;
       }
       this.clampScroll();
       return;
@@ -2487,13 +2546,31 @@ export class App {
       this.activateRow(row, clicks >= 2);
       return;
     }
-    const run = this.runAt(x, y);
-    if (run) {
+    if (this.previewing && x >= this.codeX && y >= this.codeTop) {
       this.focus = 'code';
-      if (run.link) this.follow(run.link);
+      const page = this.page;
+      const at = this.spotOf(x, y);
+      if (!page || !at) return;
+      const run = this.runAt(x, y);
+      this.pressLink = '';
+      if (clicks >= 2) {
+        // Twice takes the word, three times the paragraph.
+        const on = this.spotOf(x, y, true) ?? at;
+        const ends = clicks >= 3 ? blockAround(page, at) : run ? wordAround(page, on) : null;
+        if (ends) { this.pageA = ends[0]; this.pageB = ends[1]; }
+      } else {
+        if ((mods & MOD_SHIFT) !== 0 && this.pageA) this.pageB = at;
+        else {
+          this.pageA = this.pageB = at;
+          this.pressLink = run ? run.link : '';
+        }
+        this.pressX = x;
+        this.pressY = y;
+        this.pressMoved = (mods & MOD_SHIFT) !== 0;
+        this.drag = 'page';
+      }
       return;
     }
-    if (this.previewing && x >= this.codeX && y >= this.codeTop) { this.focus = 'code'; return; }
     if (this.inCode(x, y)) {
       this.focus = 'code';
       this.markLine = -1;
@@ -2562,6 +2639,7 @@ export class App {
 
   wheel(x: number, y: number, dx: number, dy: number): void {
     this.layout();
+    this.pressLink = '';   // what was pressed is no longer under the pointer
     if (this.menu) {
       if (dx !== 0 || dy !== 0) this.closeMenu();
       return;
@@ -2681,7 +2759,7 @@ export class App {
     else if (name === 'Escape') {
       if (this.markLine >= 0) this.markLine = -1;
       else if (this.findOpen && this.doc.isText) this.closeFind();
-      else this.selA = this.selB = null;
+      else { this.selA = this.selB = null; this.dropPageSelection(); }
     }
     this.clampScroll();
   }
@@ -2732,6 +2810,12 @@ export class App {
     } else if (id === CMD_COPY) {
       const text = this.selectedText();
       if (text) this.host.copy(text);
+    } else if (id === CMD_SELECT_ALL && this.previewing && this.page) {
+      const R = this.page.reading;
+      if (R.length > 0) {
+        this.pageA = { seq: 0, off: 0 };
+        this.pageB = { seq: R.length - 1, off: R[R.length - 1].text.length };
+      }
     } else if (id === CMD_SELECT_ALL && this.doc && this.doc.isText && !this.previewing) {
       const lines = this.doc.lines;
       this.selA = { line: 0, col: 0 };
@@ -2751,6 +2835,8 @@ export class App {
   }
 
   private selectedText(): string {
+    const picked = this.pageSelection();
+    if (picked && this.page) return textBetween(this.page, this.pageBlocks, picked[0], picked[1]);
     const sel = this.selection();
     if (!sel || !this.doc) return '';
     const [a, b] = sel;
