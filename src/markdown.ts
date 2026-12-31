@@ -97,6 +97,9 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
     out.push({ text, bold: st.bold, italic: st.italic, code, strike: st.strike, link: st.link, line, col: own && col >= 0 ? col : -1 });
   };
 
+  // How far long addresses may still be followed: a text of nothing but unclosed ones is read once, not once each.
+  let spare = s.length * 2;
+
   // The code spans of the text, as [start, end) pairs in order: a run of backticks and the next run as long.
   const codeAt: number[] = [];
   {
@@ -248,10 +251,14 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
           let to = '', after = close + 1;
           if (s[after] === '(') {
             let paren = 0, stop = -1;
-            // As far as marks reach, or to the end of an address longer than that (a picture written into the file).
-            let run = after + 1;
-            while (run < end && s[run] !== ' ' && s[run] !== '\n') run++;
-            for (let j = after, far = Math.min(end, Math.max(after + REACH, run + 400)); j < far; j++) {
+            // As far as marks reach; an address longer than that (a picture written into the file) to its end.
+            let far = Math.min(end, after + REACH);
+            if (far < end && s.startsWith('data:', after + 1) && spare > 0) {
+              const shut = s.indexOf(')', far);
+              far = shut < 0 ? end : Math.min(end, shut + 1);
+              spare -= far - after;
+            }
+            for (let j = after; j < far; j++) {
               if (s[j] === '(') paren++;
               else if (s[j] === ')' && --paren === 0) { stop = j; break; }
             }
@@ -301,8 +308,8 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
         while (s[i + n] === c) n++;
         const next = s[i + n], before = i > 0 ? s[i - 1] : undefined;
         // A mark opens when text follows it; before punctuation, only when it does not hang on a word (find*, x).
-        // (Only a Latin word counts: Chinese has no spaces to set a mark apart, 这是**「引号」**文字.)
-        const hangs = isPunct(next) && before !== undefined && /[A-Za-z0-9]/.test(before);
+        // (A word of an alphabet, that is: Chinese has no spaces to set a mark apart, 这是**「引号」**文字, ①**#1**.)
+        const hangs = isPunct(next) && isWordChar(s, i - 1) && before!.charCodeAt(0) < 0x2000;
         const opens = !isSpace(next) && !hangs && !(c === '_' && isWordChar(s, i - 1));
         if (opens && (c !== '~' || n === 2)) {
           const use = c === '~' ? 2 : n >= 3 ? 3 : n;
@@ -336,6 +343,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
 
 const RULE = /^ {0,3}([-*_])( *\1){2,} *$/;
 const FENCE = /^( *)(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+const FRONT = /^(["']?[A-Za-z_][\w .-]*["']?\s*:(\s|$)|#)/;
 const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const TABLE_RULE = /^ *\|?( *:?-+:? *\|)* *:?-+:? *\|? *$/;
@@ -415,10 +423,21 @@ export function parse(lines: string[]): Block[] {
     const colOf = (c: number): number => (!tabbed ? c : c - widened > lastTab ? c - widened : -1);
     // Quote marks come off the front; what is left is read as if it stood alone.
     let quote = 0, quoteIndent = 0;
+    // The first mark may be indented as far as the text of the list it is in.
+    const firstMark = lists.length ? lists[lists.length - 1] + 3 : 3;
+    /** A later line of the same quote with its marks off: the text, where it starts, and how many marks it had. */
+    const unquote = (text: string): [string, number, number] => {
+      let base = 0, quoted = 0;
+      for (let q = 0; q < quote; q++) {
+        const m = /^( *)> ?/.exec(text);
+        if (!m || m[1].length > (q === 0 ? firstMark : 3)) break;
+        text = text.slice(m[0].length); base += m[0].length; quoted++;
+      }
+      return [text, base, quoted];
+    };
     for (;;) {
       const m = /^( *)> ?/.exec(line.slice(col));
-      // The first mark may be indented as far as the text of the list it is in.
-      if (!m || m[1].length > (quote === 0 && lists.length ? lists[lists.length - 1] + 3 : 3)) break;
+      if (!m || m[1].length > (quote === 0 ? firstMark : 3)) break;
       if (quote === 0) quoteIndent = m[1].length;
       col += m[0].length;
       quote++;
@@ -446,9 +465,14 @@ export function parse(lines: string[]): Block[] {
     if (open && quote > open.quote) close();   // a quote starts under a paragraph
 
     // Front matter: the first lines, between two rules, are data. Shown as they are.
-    if (n === 0 && rest === '---' && quote === 0 && lines.length > 1 && /^([A-Za-z_][\w-]*\s*:|#)/.test(lines[1])) {
-      let stop = -1;
-      for (let k = 1; k < lines.length && k < 400; k++) if (/^(---|\.\.\.)\s*$/.test(lines[k])) { stop = k; break; }
+    if (n === 0 && rest === '---' && quote === 0 && lines.length > 1 && FRONT.test(lines[1])) {
+      let stop = -1, keys = 0;
+      for (let k = 1; k < lines.length && k < 400; k++) {
+        if (/^(---|\.\.\.)\s*$/.test(lines[k])) { if (keys > 0) stop = k; break; }
+        if (lines[k][0] !== '#' && FRONT.test(lines[k])) keys++;
+        // Every line of it is data: a key, a comment, a list entry, or more of the value above.
+        if (lines[k].trim() !== '' && !FRONT.test(lines[k]) && !/^(\s|- |[\]}])/.test(lines[k])) break;
+      }
       if (stop > 1) {
         const b = block('code', 0, 0, 0);
         b.lang = 'yaml';
@@ -465,7 +489,7 @@ export function parse(lines: string[]): Block[] {
     if (fence && fence[1].length <= (lists.length ? lists[lists.length - 1] + 3 : 3)) {
       close();
       let depth = 0;
-      for (const at of lists) if (fence[1].length >= at - 1) depth++;
+      for (const at of lists) if (fence[1].length + quoteIndent >= at - 1) depth++;
       const b = block('code', n, quote, depth);
       if (!b.depth) lists = [];
       b.lang = fence[3].toLowerCase();
@@ -473,16 +497,17 @@ export function parse(lines: string[]): Block[] {
       const mark = fence[2];
       b.codeLine = n + 1;
       for (n++; n < lines.length; n++) {
-        let body = lines[n], base = 0, quoted = 0;
-        for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; quoted++; } }
+        let [body, base, quoted] = unquote(lines[n]);
         if (quoted < quote) { n--; break; }   // the quote ended, and the code with it
         // Tabs that indent the line count as four spaces each, as they did for the line that opened the code.
         let lead = 0;
         while (body[lead] === ' ' || body[lead] === '\t') lead++;
-        const tabs = body.slice(0, lead).includes('\t');
-        if (tabs) body = body.slice(0, lead).replace(/\t/g, '    ') + body.slice(lead);
-        const end = /^( *)(`{3,}|~{3,}) *$/.exec(body);
+        const wide = body.slice(0, lead).replace(/\t/g, '    ') + body.slice(lead);
+        const end = /^( *)(`{3,}|~{3,}) *$/.exec(wide);
         if (end && end[1].length <= indent + 3 && end[2][0] === mark[0] && end[2].length >= mark.length) break;
+        // Code that is not indented keeps its tabs and its columns; only an indent to take off needs them widened.
+        const tabs = indent > 0 && wide !== body;
+        if (tabs) body = wide;
         let cut = 0;
         while (cut < indent && body[cut] === ' ') cut++;
         b.code.push(body.slice(cut));
@@ -522,8 +547,13 @@ export function parse(lines: string[]): Block[] {
     // A marker with nothing after it starts a list only where nothing is open. Where a paragraph outside any list is
     // open, or the line would start a list inside the item that is open, a number other than 1 is a number.
     const itemIndent = item ? item[1].length + quoteIndent : 0;
-    const inner = !!open && ((open.kind === 'para' && open.depth === 0) || (open.kind === 'item' && lists.length > 0 && itemIndent >= lists[lists.length - 1] - 1));
-    if (item && (!open || (item[4] !== '' && (!inner || !/\d/.test(item[2]) || /^1[.)]$/.test(item[2]))))) {
+    const inner = !!open && ((open.kind === 'para' && open.depth === 0) || (lists.length > 0 && itemIndent >= lists[lists.length - 1] - 1));
+    const numbered = item ? /\d/.test(item[2]) : false;
+    // Out at the markers of the list, any marker is its next item; an empty one only after an item of the same kind.
+    const starts = !open ? true
+      : inner ? item !== null && item[4] !== '' && (!numbered || /^1[.)]$/.test(item[2]))
+      : item !== null && (item[4] !== '' || (open.kind === 'item' && numbered === (open.marker !== '•')));
+    if (item && starts) {
       const indent = itemIndent;
       // Deeper than the innermost list's text: a list inside it. Otherwise back out to the list it lines up with.
       while (lists.length > 0 && indent < lists[lists.length - 1] - 1 && !(lists.length === 1 && indent < 4)) lists.pop();
@@ -549,8 +579,7 @@ export function parse(lines: string[]): Block[] {
 
     // A table: a row, then a row of dashes with as many columns.
     if (rest.includes('|') && n + 1 < lines.length) {
-      let rule = lines[n + 1];
-      for (let q = 0; q < quote; q++) rule = rule.replace(/^ {0,3}> ?/, '');
+      const rule = unquote(lines[n + 1])[0];
       if (TABLE_RULE.test(rule) && rule.includes('-') && rule.includes('|') && cells(rule).length === cells(rest).length) {
         close();   // a table may follow a line of text directly
         const tableLead = rest.length - rest.trimStart().length + quoteIndent;
@@ -564,8 +593,7 @@ export function parse(lines: string[]): Block[] {
         };
         b.rows.push(row(rest, n, col));
         for (n += 2; n < lines.length; n++) {
-          let body = lines[n], base = 0;
-          for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; } }
+          const [body, base] = unquote(lines[n]);
           if (body.trim() === '' || !body.includes('|')) break;
           b.rows.push(row(body, n, base));
         }
@@ -590,8 +618,7 @@ export function parse(lines: string[]): Block[] {
       // Indented code.
       const b = block('code', n, quote, 0);
       for (; n < lines.length; n++) {
-        let body = lines[n], base = 0;
-        for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; } }
+        let [body, base] = unquote(lines[n]);
         const tabbed = body.includes('\t');
         if (tabbed) body = body.replace(/\t/g, '    ');
         if (body.trim() !== '' && !body.startsWith('    ')) break;
