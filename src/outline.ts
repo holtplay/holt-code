@@ -497,6 +497,7 @@ function indentOf(s: string): { indent: number; from: number } {
 const ACCESS = set('public private protected');
 
 /** The word after `<<` on a line of shell: text follows, up to a line that is that word alone. */
+const HERE_STOP = ' \t;|&()<>\'"`';
 function hereWord(code: string, line: string): string {
   let word = '';
   for (let at = code.indexOf('<<'); at >= 0; at = code.indexOf('<<', at + 2)) {
@@ -511,15 +512,15 @@ function hereWord(code: string, line: string): string {
     const c = line.charCodeAt(k);
     if (c === 34 || c === 39 || c === 92) k++;
     let e = k;
-    while (e < line.length && ' \t;|&()<>\'"'.indexOf(line[e]) < 0) e++;
-    if (e > k && !(line.charCodeAt(k) >= 48 && line.charCodeAt(k) <= 57)) word = (tabs ? '-' : '') + line.slice(k, e);   // of several on a line the last ends last
+    while (e < line.length && HERE_STOP.indexOf(line[e]) < 0) e++;
+    if (e > k && !(line.charCodeAt(k) >= 48 && line.charCodeAt(k) <= 57)) word = (tabs ? '\t' : '') + line.slice(k, e);   // of several on a line the last ends last
   }
   return word;
 }
 
-/** Whether a line ends the text that began after `<<word`, or `<<-word` (given as `-word`) which may be indented by tabs. */
+/** Whether a line ends the text that began after `<<word`, or `<<-word` (given with a tab before the word) which may be indented by tabs. */
 function hereEnd(line: string, until: string): boolean {
-  if (until.charCodeAt(0) !== 45) return line === until;
+  if (until.charCodeAt(0) !== 9) return line === until;
   let k = 0;
   while (line.charCodeAt(k) === 9) k++;
   return line.length - k === until.length - 1 && line.endsWith(until.slice(1));

@@ -931,7 +931,7 @@ export class App {
     if (this.menu && this.menu.path === doc.path) this.closeMenu();
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
-    const marked = this.markLine >= 0;
+    const marked = this.markLine;
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
     if (this.inPlace() && !this.doc.isText) this.palette = null;
     if (this.drag === 'select') this.drag = null;
@@ -1716,7 +1716,7 @@ export class App {
   }
 
   /** The file changed under the list: read it again; the row that was chosen stays chosen where it is now. */
-  private relistSymbols(doc: Document, shown: boolean): void {
+  private relistSymbols(doc: Document, mark: number): void {
     const picked: Hit | undefined = this.hits[this.hitPick];
     const scroll = this.hitScroll;
     this.syms = outline(doc.lines, doc.language, doc.name);
@@ -1724,11 +1724,16 @@ export class App {
       this.rankSymbols();
       return;
     }
+    // Which of the rows of that name it was: a file may declare one name several times.
+    let nth = 0;
+    for (let i = 0; i < this.hitPick; i++) if (this.hits[i].path === picked.path && this.hits[i].text === picked.text) nth++;
     this.listSymbols();
     let at = -1;
-    for (let i = 0; i < this.hits.length; i++) {
+    for (let i = 0, seen = 0; i < this.hits.length && seen <= nth; i++) {
       const h = this.hits[i];
-      if (h.path === picked.path && h.text === picked.text && (at < 0 || Math.abs(h.line - picked.line) < Math.abs(this.hits[at].line - picked.line))) at = i;
+      if (h.path !== picked.path || h.text !== picked.text) continue;
+      at = i;
+      seen++;
     }
     if (at < 0) {
       this.rankSymbols();   // it is gone: as if the list had just been asked for
@@ -1737,7 +1742,8 @@ export class App {
     this.hitPick = at;
     this.hitScroll = scroll;
     this.keepHitInView();
-    if (shown) this.showLine(this.hits[at].line + 1);
+    // The file showed that row: it shows it still. A line picked out before the list opened is left alone.
+    if (mark === picked.line) this.showLine(this.hits[at].line + 1);
   }
 
   private linesInView(): number {
