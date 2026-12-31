@@ -58,4 +58,6 @@ shot page-narrow "$ROOT/scripts/sample.md" --size 1300x1520 --do preview=1 --do 
 shot page-source "$ROOT/scripts/sample.md" --do move=2330,106
 shot light-page "$ROOT/scripts/sample.md" --do look=light --do preview=1
 shot light-page-end "$ROOT/scripts/sample.md" --do look=light --do preview=1 --do click=2200,1400 --do key=End
+shot page-select "$ROOT/scripts/sample.md" --do preview=1 --do down=1100,338 --do move=900,1002
+shot light-page-select "$ROOT/scripts/sample.md" --do look=light --do preview=1 --do click=2200,1400 --do key=End --do down=760,372 --do move=1300,1150
 ls -l "$OUT"

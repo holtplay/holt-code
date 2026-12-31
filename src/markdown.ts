@@ -662,7 +662,17 @@ export interface Run {
   /** Where the text is in the file (col -1: not the file's own characters). */
   line: number;
   col: number;
+  /** Its number in the order the page is read (page.reading); `runs` is in order of place. */
+  seq: number;
+  /** The block it is of, and the cell of a table (row * columns + column, else -1; MARK for the mark of an item). */
+  block: number;
+  cell: number;
+  /** It starts a line that the file broke on purpose. */
+  brk: boolean;
 }
+export const MARK = -2;
+/** A place in the text of a page: a run by its number, and a character of it. */
+export interface Spot { seq: number; off: number }
 export interface Box { x: number; y: number; w: number; h: number; kind: number }
 
 export interface Faces {
@@ -677,6 +687,8 @@ export interface Faces {
 export interface Page {
   /** In order down the page. */
   runs: Run[];
+  /** The same runs in the order they are read: a table cell by cell. */
+  reading: Run[];
   boxes: Box[];
   height: number;
   /** How far to the right anything reaches: more than the width asked for when a table could not be made to fit. */
@@ -707,10 +719,11 @@ function breaksAnywhere(cp: number): boolean {
  * Set spans as lines no wider than `width`, starting at (x, y). Returns the y below the last line. `align`: 0 left,
  * 1 centre, 2 right.
  */
-function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: number, base: number, kind: number, align = 0): number {
+function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: number, base: number, kind: number, block: number, align = 0, cell = -1): number {
   interface Piece { text: string; w: number; face: number; span: Span; off: number; space: boolean }
   let line: Piece[] = [];
   let used = 0;
+  let broke = false;
   const lineH = F.lineH(base);
   const faceOf = (sp: Span): number => (sp.code ? F_CODE : base >= F_H1 ? base : sp.bold || base === F_BOLD ? F_BOLD : sp.italic ? F_ITALIC : F_BODY);
   const pad = Math.round(F.unit * 4);   // room at each side of inline code
@@ -729,7 +742,8 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
         last.w += p.w;
       } else {
         if (lastSpan !== sp) px += (lastSpan && lastSpan.code ? pad : 0) + (sp.code ? pad : 0);   // room at each side of inline code
-        last = { x: px, y, w: p.w, h: lineH, face: p.face, kind: sp.link ? K_LINK : sp.code ? K_CODE : kind, text: p.text, link: sp.link, line: sp.line, col: sp.col < 0 ? -1 : sp.col + p.off };
+        last = { x: px, y, w: p.w, h: lineH, face: p.face, kind: sp.link ? K_LINK : sp.code ? K_CODE : kind, text: p.text, link: sp.link, line: sp.line, col: sp.col < 0 ? -1 : sp.col + p.off, seq: page.runs.length, block, cell, brk: broke };
+        broke = false;
         page.runs.push(last);
         if (sp.code) page.boxes.push({ x: px - pad, y: y + Math.round((lineH - h) / 2) - Math.round(F.unit), w: 0, h: h + Math.round(F.unit * 2), kind: B_INLINE });
         lastSpan = sp;
@@ -751,7 +765,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
   let codeOpen: Span | null = null;
   for (const sp of spans) {
     const face = faceOf(sp);
-    if (sp.text === '\n' && sp.col < 0 && !sp.code) { end(); continue; }
+    if (sp.text === '\n' && sp.col < 0 && !sp.code) { end(); broke = true; continue; }
     const t = sp.text;
     let i = 0;
     while (i < t.length) {
@@ -805,7 +819,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
 
 /** Set the blocks of a file as a page `width` wide. `tokens` colours the lines of a code block. */
 export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens, lineCount: number): Page {
-  const page: Page = { runs: [], boxes: [], height: 0, width: 0, lines: [], ys: [] };
+  const page: Page = { runs: [], reading: [], boxes: [], height: 0, width: 0, lines: [], ys: [] };
   const u = F.unit;
   const bodyH = F.lineH(F_BODY);
   const codeH = F.lineH(F_CODE);
@@ -819,7 +833,8 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
     page.ys.push(at);
   };
 
-  for (const b of blocks) {
+  for (let bi = 0; bi < blocks.length; bi++) {
+    const b = blocks[bi];
     // The room above a block: more before a heading, none between the items of one list.
     let gap = Math.round(bodyH * 0.6);
     if (b.kind === 'heading') gap = prev ? Math.round(bodyH * (b.level <= 2 ? 1.1 : 0.9)) : 0;
@@ -837,14 +852,14 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
 
     if (b.kind === 'heading') {
       const face = b.level === 1 ? F_H1 : b.level === 2 ? F_H2 : b.level === 3 ? F_H3 : F_BOLD;
-      y = flow(page, F, b.spans, left, y, w, face, b.level >= 6 ? K_DIM : K_HEAD);
+      y = flow(page, F, b.spans, left, y, w, face, b.level >= 6 ? K_DIM : K_HEAD, bi);
       if (b.level <= 2) {
         y += Math.round(bodyH * 0.3);
         page.boxes.push({ x: left, y, w, h: Math.max(1, Math.round(u)), kind: B_HEAD });
         y += Math.max(1, Math.round(u));
       }
     } else if (b.kind === 'para') {
-      y = flow(page, F, b.spans, left, y, w, F_BODY, K_TEXT);
+      y = flow(page, F, b.spans, left, y, w, F_BODY, K_TEXT, bi);
     } else if (b.kind === 'item') {
       const mx = left - Math.round(u * 26);
       if (b.task >= 0) {
@@ -852,9 +867,9 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
         page.boxes.push({ x: mx + Math.round(u * 4), y: y + Math.round((bodyH - side) / 2), w: side, h: side, kind: b.task ? B_BOX_DONE : B_BOX });
       } else {
         const mw = widthOf(F, F_BODY, b.marker);
-        page.runs.push({ x: b.marker === '•' ? mx + Math.round(u * 8) : left - mw - Math.round(u * 6), y, w: mw, h: bodyH, face: F_BODY, kind: K_DIM, text: b.marker, link: '', line: -1, col: -1 });
+        page.runs.push({ x: b.marker === '•' ? mx + Math.round(u * 8) : left - mw - Math.round(u * 6), y, w: mw, h: bodyH, face: F_BODY, kind: K_DIM, text: b.marker, link: '', line: -1, col: -1, seq: page.runs.length, block: bi, cell: MARK, brk: false });
       }
-      y = b.spans.length ? flow(page, F, b.spans, left, y, w, F_BODY, b.task === 1 ? K_DIM : K_TEXT) : y + bodyH;
+      y = b.spans.length ? flow(page, F, b.spans, left, y, w, F_BODY, b.task === 1 ? K_DIM : K_TEXT, bi) : y + bodyH;
     } else if (b.kind === 'rule') {
       y += Math.round(bodyH * 0.4);
       page.boxes.push({ x: left, y, w, h: Math.max(2, Math.round(u * 2)), kind: B_RULE });
@@ -879,8 +894,9 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
           const cp = text.codePointAt(k)!;
           const n = cp > 0xffff ? 2 : 1;
           if (cp === 9) {
-            // A tab goes to the next stop, four cells apart.
+            // A tab goes to the next stop, four cells apart. It is a run of its own, so that it can be picked up.
             const to = 4 - (used % 4);
+            page.runs.push({ x: px, y, w: to * codeW, h: codeH, face: F_CODE, kind: K_TOKEN, text: '\t', link: '', line: at, col: col0 < 0 ? -1 : col0 + k, seq: page.runs.length, block: bi, cell: -1, brk: false });
             px += to * codeW; used += to; k++; run = null;
             continue;
           }
@@ -891,10 +907,10 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
           }
           while (t < tk.length && tk[t] <= k) t += 2;
           const kind = K_TOKEN + (t < tk.length ? tk[t + 1] : 0);
-          if (run && run.kind === kind && cp !== 32) { run.text += text.slice(k, k + n); run.w += a; }
-          else if (cp === 32) run = null;
+          // A space goes with what is before it, whatever kind it is: nothing of it is drawn.
+          if (run && (run.kind === kind || cp === 32)) { run.text += text.slice(k, k + n); run.w += a; }
           else {
-            run = { x: px, y, w: a, h: codeH, face: F_CODE, kind, text: text.slice(k, k + n), link: '', line: at, col: col0 < 0 ? -1 : col0 + k };
+            run = { x: px, y, w: a, h: codeH, face: F_CODE, kind: cp === 32 ? K_TOKEN : kind, text: text.slice(k, k + n), link: '', line: at, col: col0 < 0 ? -1 : col0 + k, seq: page.runs.length, block: bi, cell: -1, brk: false };
             page.runs.push(run);
           }
           px += a; used += cellsOf; k += n;
@@ -947,7 +963,7 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
         if (r === 0) page.boxes.push({ x: x0, y, w: tw, h: 0, kind: B_INLINE });
         const headBox = r === 0 ? page.boxes[page.boxes.length - 1] : null;
         for (let c = 0; c < n; c++) {
-          const endY = flow(page, F, b.rows[r][c], cx + pad, rowTop + Math.round(u * 7), widths[c], r === 0 ? F_BOLD : F_BODY, K_TEXT, b.align[c]);
+          const endY = flow(page, F, b.rows[r][c], cx + pad, rowTop + Math.round(u * 7), widths[c], r === 0 ? F_BOLD : F_BODY, K_TEXT, bi, b.align[c], r * n + c);
           bottom = Math.max(bottom, endY, rowTop + Math.round(u * 7) + bodyH);
           cx += widths[c] + pad * 2 + line;
         }
@@ -973,8 +989,102 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
   page.height = y + Math.round(u * 40);
   mark(Math.max(lineCount, page.lines.length ? page.lines[page.lines.length - 1] + 1 : 1), page.height);
   // Flowing a table's cells puts later runs above earlier ones: order by place, so that a range of y is a range of runs.
+  page.reading = page.runs.slice();
   page.runs.sort((a, b) => a.y - b.y || a.x - b.x);
   return page;
+}
+
+/** The place in the text nearest a point of the page: on the line the point is in or nearest to, the nearest character. */
+export function spotAt(page: Page, F: Faces, px: number, py: number): Spot | null {
+  const runs = page.runs;
+  if (runs.length === 0) return null;
+  // The last line that starts at or above the point; the one after it when that is nearer.
+  let lo = 0, hi = runs.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y <= py) lo = mid + 1; else hi = mid; }
+  let at = Math.max(0, lo - 1);
+  if (lo > 0 && lo < runs.length && py >= runs[at].y + runs[at].h && runs[lo].y - py < py - (runs[at].y + runs[at].h)) at = lo;
+  const y = runs[at].y;
+  let first = at, last = at;
+  while (first > 0 && runs[first - 1].y === y) first--;
+  while (last + 1 < runs.length && runs[last + 1].y === y) last++;
+  let best = runs[first], far = Infinity;
+  for (let i = first; i <= last; i++) {
+    const r = runs[i];
+    const d = px < r.x ? r.x - px : px >= r.x + r.w ? px - (r.x + r.w) + 1 : 0;
+    if (d < far) { far = d; best = r; }
+  }
+  if (px <= best.x) return { seq: best.seq, off: 0 };
+  if (px >= best.x + best.w) return { seq: best.seq, off: best.text.length };
+  if (best.text === '\t') return { seq: best.seq, off: px - best.x < best.w / 2 ? 0 : 1 };
+  let x = best.x;
+  const t = best.text;
+  for (let i = 0; i < t.length; ) {
+    const cp = t.codePointAt(i)!;
+    const n = cp > 0xffff ? 2 : 1;
+    const a = cp >= 32 ? F.advance(best.face, cp) : 0;
+    if (px < x + a / 2) return { seq: best.seq, off: i };
+    x += a;
+    i += n;
+  }
+  return { seq: best.seq, off: t.length };
+}
+
+/** Which of two places comes first in reading: negative, zero or positive. */
+export function compareSpots(a: Spot, b: Spot): number {
+  return a.seq - b.seq || a.off - b.off;
+}
+
+/** The word around a place, as two places in its run; a character that is no part of a word stands alone. */
+export function wordAround(page: Page, at: Spot): [Spot, Spot] {
+  const r = page.reading[at.seq];
+  const t = r.text;
+  let a = Math.min(at.off, Math.max(0, t.length - 1));
+  if (a > 0 && a < t.length && t.charCodeAt(a) >= 0xdc00 && t.charCodeAt(a) < 0xe000) a--;
+  let b = a;
+  if (t.length > 0 && isWordChar(t, a) && !breaksAnywhere(t.codePointAt(a)!)) {
+    while (a > 0 && isWordChar(t, a - 1) && !breaksAnywhere(t.charCodeAt(a - 1))) a--;
+    while (b < t.length && isWordChar(t, b) && !breaksAnywhere(t.charCodeAt(b))) b++;
+  } else if (t.length > 0) b = a + (t.codePointAt(a)! > 0xffff ? 2 : 1);
+  return [{ seq: r.seq, off: a }, { seq: r.seq, off: b }];
+}
+
+/** The block a place is in, from its first character to its last. */
+export function blockAround(page: Page, at: Spot): [Spot, Spot] {
+  const R = page.reading;
+  let a = at.seq, b = at.seq;
+  while (a > 0 && R[a - 1].block === R[at.seq].block) a--;
+  while (b + 1 < R.length && R[b + 1].block === R[at.seq].block) b++;
+  return [{ seq: a, off: 0 }, { seq: b, off: R[b].text.length }];
+}
+
+/** The text of a page between two places, as it reads: lines the page folded are joined again. */
+export function textBetween(page: Page, blocks: Block[], from: Spot, to: Spot): string {
+  const R = page.reading;
+  let out = '';
+  let p: Run | null = null;
+  for (let i = from.seq; i <= to.seq && i < R.length; i++) {
+    const r = R[i];
+    const piece = r.text.slice(i === from.seq ? from.off : 0, i === to.seq ? to.off : r.text.length);
+    if (p) {
+      const kind = blocks[r.block] ? blocks[r.block].kind : 'para';
+      if (p.block !== r.block) out += kind === 'item' && blocks[p.block] && blocks[p.block].kind === 'item' ? '\n' : '\n\n';
+      else if (kind === 'code') out += r.line === p.line ? '' : '\n'.repeat(Math.max(1, r.line - p.line));
+      else {
+        const columns = kind === 'table' ? Math.max(1, blocks[r.block].align.length) : 1;
+        if (p.cell === MARK) out += ' ';
+        else if (p.cell !== r.cell) out += Math.floor(p.cell / columns) !== Math.floor(r.cell / columns) ? '\n' : '\t';
+        else if (p.y !== r.y) {
+          // A folded line: the space it was folded at is put back, where the writing has spaces.
+          const before = p.text.codePointAt(p.text.length - 1) ?? 32, after = r.text.codePointAt(0) ?? 32;
+          const cut = p.col >= 0 && r.line === p.line && r.col === p.col + p.text.length;   // a word too long for a line
+          out += r.brk ? '\n' : cut || breaksAnywhere(before) || breaksAnywhere(after) ? '' : ' ';
+        }
+      }
+    }
+    out += piece;
+    p = r;
+  }
+  return out;
 }
 
 /** The place on the page of a source line (with a fraction: how far towards the next marked line). */
