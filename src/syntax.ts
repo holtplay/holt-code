@@ -249,16 +249,19 @@ function regexEnd(s: string, i: number): number {
     while (b > 0 && isWord(s.charCodeAt(b - 1))) b--;
     if (!BEFORE_REGEX.has(s.slice(b, p + 1))) return 0;
   } else if (before === 33) {
-    // `!/a/.test(s)` negates; in `a! / b` and `a[0]! / b` the mark belongs to what stands before it.
-    const c = s.charCodeAt(p - 1);
+    // `!/a/.test(s)` negates; in `a! / b` and `a[0]!! / b` the marks belong to what stands before them.
+    let k = p - 1;
+    while (k >= 0 && s.charCodeAt(k) === 33) k--;
+    const c = k >= 0 ? s.charCodeAt(k) : 0;
     if (isWord(c) || c === 41 || c === 93) return 0;
   } else if ((before === 43 || before === 45) && s.charCodeAt(p - 1) === before) {
     return 0;   // i++ / n
   } else if ('(,=:[&|?{;+-*%~^'.indexOf(s[p]) < 0 && !(before === 62 && s.charCodeAt(p - 1) === 61)) return 0;
   let inClass = false;
-  // One is never long: a line of slashes that close nothing is not read to its end for each of them.
-  const last = Math.min(s.length, i + 400);
-  for (let k = i + 1; k < last; k++) {
+  // A line of slashes that close nothing is not read to its end for each of them: the looking has an allowance,
+  // a few times the length of the line, and when it is spent the slashes that remain divide.
+  if (allowance <= 0) return 0;
+  for (let k = i + 1; k < s.length; k++) {
     const c = s.charCodeAt(k);
     if (c === 92) k++;
     else if (c === 91) inClass = true;
@@ -270,8 +273,11 @@ function regexEnd(s: string, i: number): number {
       return k;
     }
   }
+  allowance -= s.length - i;
   return 0;
 }
+/** How many more characters regexEnd may look through in vain on the line being read. */
+let allowance = 0;
 
 // State carried between lines: 0 normal, 1..n inside block comment n-1, 100+k inside multi-line string k,
 // 200 inside a Markdown code fence, 300 inside an HTML tag.
@@ -391,6 +397,7 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
   if (lang.mode === 'plain' || n > 20000) return { tokens: n > 0 ? [n, T_PLAIN] : [], state: 0 };
   if (lang.mode === 'markdown') return tokenizeMarkdown(s, state);
   if (lang.mode === 'markup') return tokenizeMarkup(s, state, lang);
+  allowance = 4 * n + 4000;
 
   const out: number[] = [];
   let i = 0;

@@ -931,6 +931,7 @@ export class App {
     if (this.menu && this.menu.path === doc.path) this.closeMenu();
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
+    const marked = this.markLine >= 0;
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
     if (this.inPlace() && !this.doc.isText) this.palette = null;
     if (this.drag === 'select') this.drag = null;
@@ -945,11 +946,7 @@ export class App {
     this.scrollX = x;
     this.scrollY = y;
     this.clampScroll();
-    if (this.palette === 'symbols') {
-      // The list was of the file as it was: read it again, and keep what was typed.
-      this.syms = outline(this.doc.lines, this.doc.language, this.doc.name);
-      this.requery();
-    }
+    if (this.palette === 'symbols') this.relistSymbols(this.doc, marked);
     return true;
   }
 
@@ -1651,6 +1648,7 @@ export class App {
       const mark = this.markLine;
       this.requery();
       this.markLine = mark;   // a line picked out before stays so until something else is shown
+      if (mode === 'symbols' && mark >= 0) this.pickSymbolAt(mark);   // and it says best where the view is
       return;
     }
     this.closeSwitcher();
@@ -1678,20 +1676,34 @@ export class App {
    * and how deep it is as `at`.
    */
   private rankSymbols(): void {
-    const q = this.query.toLowerCase().replace(/\//g, ' ');
-    const syms = this.syms;
-    const row = (s: Sym): Hit => ({ path: s.name, line: s.line, col: s.col, text: s.parent >= 0 ? syms[s.parent].name : '', at: s.depth });
-    if (q.length === 0) {
-      this.hits = syms.map(row);
+    this.listSymbols();
+    if (this.query.length === 0) {
       this.lineBack();
       // The one the view is in: the last that starts no lower than a third down, where a line gone to is put.
       // At the very top of the file nothing has been passed yet.
-      const from = this.lineFrom <= 0 ? 0 : Math.floor(this.lineFrom) + this.linesInView() / 3 + 1;
-      let at = -1;
-      for (let i = 0; i < syms.length && syms[i].line <= from; i++) at = i;
-      this.hitPick = Math.max(0, at);
-      this.hitScroll = Math.max(0, this.hitPick - Math.floor(PALETTE_ROWS / 2));
-      this.keepHitInView();
+      this.pickSymbolAt(this.lineFrom <= 0 ? 0 : Math.floor(this.lineFrom) + this.linesInView() / 3 + 1);
+    } else if (this.hits.length > 0) this.showLine(this.hits[0].line + 1);   // what is typed shows the best fit at once
+    else this.lineBack();   // nothing fits: the file is where it was
+  }
+
+  /** With the whole file listed, choose the last row that starts at or above a line. */
+  private pickSymbolAt(line: number): void {
+    let at = -1;
+    for (let i = 0; i < this.hits.length && this.hits[i].line <= line; i++) at = i;
+    this.hitPick = Math.max(0, at);
+    this.hitScroll = Math.max(0, this.hitPick - Math.floor(PALETTE_ROWS / 2));
+    this.keepHitInView();
+  }
+
+  /** The rows of the list, without moving anything. */
+  private listSymbols(): void {
+    const q = this.query.toLowerCase().replace(/\//g, ' ');
+    const syms = this.syms;
+    const row = (s: Sym): Hit => ({ path: s.name, line: s.line, col: s.col, text: s.parent >= 0 ? syms[s.parent].name : '', at: s.depth });
+    this.hitPick = 0;
+    this.hitScroll = 0;
+    if (q.length === 0) {
+      this.hits = syms.map(row);
       return;
     }
     const scored: { sym: Sym; score: number }[] = [];
@@ -1701,10 +1713,31 @@ export class App {
     }
     scored.sort((a, b) => b.score - a.score || a.sym.line - b.sym.line);
     this.hits = scored.slice(0, HITS_MAX).map((s) => row(s.sym));
-    this.hitPick = 0;
-    // What is typed shows the best fit at once; nothing fitting shows the file where it was.
-    if (this.hits.length > 0) this.showLine(this.hits[0].line + 1);
-    else this.lineBack();
+  }
+
+  /** The file changed under the list: read it again; the row that was chosen stays chosen where it is now. */
+  private relistSymbols(doc: Document, shown: boolean): void {
+    const picked: Hit | undefined = this.hits[this.hitPick];
+    const scroll = this.hitScroll;
+    this.syms = outline(doc.lines, doc.language, doc.name);
+    if (!picked) {
+      this.rankSymbols();
+      return;
+    }
+    this.listSymbols();
+    let at = -1;
+    for (let i = 0; i < this.hits.length; i++) {
+      const h = this.hits[i];
+      if (h.path === picked.path && h.text === picked.text && (at < 0 || Math.abs(h.line - picked.line) < Math.abs(this.hits[at].line - picked.line))) at = i;
+    }
+    if (at < 0) {
+      this.rankSymbols();   // it is gone: as if the list had just been asked for
+      return;
+    }
+    this.hitPick = at;
+    this.hitScroll = scroll;
+    this.keepHitInView();
+    if (shown) this.showLine(this.hits[at].line + 1);
   }
 
   private linesInView(): number {

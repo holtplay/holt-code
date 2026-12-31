@@ -498,14 +498,31 @@ const ACCESS = set('public private protected');
 
 /** The word after `<<` on a line of shell: text follows, up to a line that is that word alone. */
 function hereWord(code: string, line: string): string {
-  let k = code.indexOf('<<');
-  if (k < 0 || code.charCodeAt(k + 2) === 60) return '';
-  k += 2;
-  if (line.charCodeAt(k) === 45) k++;
-  k = skipSpace(line, k);
-  const c = line.charCodeAt(k);
-  if (c === 34 || c === 39 || c === 92) k++;
-  return isStart(line.charCodeAt(k)) ? line.slice(k, wordEnd(line, k)) : '';
+  let word = '';
+  for (let at = code.indexOf('<<'); at >= 0; at = code.indexOf('<<', at + 2)) {
+    if (code.charCodeAt(at + 2) === 60) { at++; continue; }   // <<< gives a string, not lines
+    // Inside (( )) it shifts a number.
+    const open = code.lastIndexOf('((', at);
+    if (open >= 0 && code.indexOf('))', open) > at) continue;
+    let k = at + 2;
+    const tabs = line.charCodeAt(k) === 45;
+    if (tabs) k++;
+    k = skipSpace(line, k);
+    const c = line.charCodeAt(k);
+    if (c === 34 || c === 39 || c === 92) k++;
+    let e = k;
+    while (e < line.length && ' \t;|&()<>\'"'.indexOf(line[e]) < 0) e++;
+    if (e > k && !(line.charCodeAt(k) >= 48 && line.charCodeAt(k) <= 57)) word = (tabs ? '-' : '') + line.slice(k, e);   // of several on a line the last ends last
+  }
+  return word;
+}
+
+/** Whether a line ends the text that began after `<<word`, or `<<-word` (given as `-word`) which may be indented by tabs. */
+function hereEnd(line: string, until: string): boolean {
+  if (until.charCodeAt(0) !== 45) return line === until;
+  let k = 0;
+  while (line.charCodeAt(k) === 9) k++;
+  return line.length - k === until.length - 1 && line.endsWith(until.slice(1));
 }
 
 /** `public:`, `private slots:`, `out:` — words and a colon, nothing else. */
@@ -522,19 +539,26 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
   const open: Open[] = [];
   let lastCall = -1;
   let until = '';   // the word that ends the text given to a command after <<, '' outside one
+  const absent = new Map<string, number>();   // for a word, the line up to which no line is that word
   for (let i = 0; i < code.length; i++) {
     const s = code[i];
     if (until) {
-      if (lines[i].trim() === until) until = '';
+      if (hereEnd(lines[i], until)) until = '';
       continue;
     }
-    if (sp === SPECS['Shell']) {
+    if (sp === SPECS['Shell'] && s.indexOf('<<') >= 0) {
       until = hereWord(s, lines[i]);
-      // Only when that word does end it further down: `1 << n` is arithmetic.
-      let k = i + 1;
-      const last = Math.min(lines.length, i + 3000);
-      while (until && k < last && lines[k].trim() !== until) k++;
-      if (k >= last) until = '';
+      if (until) {
+        // Only when that word does end it further down. What was looked through once for a word is not looked through again.
+        const known = absent.get(until);
+        let k = Math.max(i + 1, known === undefined ? 0 : known);
+        const last = Math.min(lines.length, i + 3000);
+        while (k < last && !hereEnd(lines[k], until)) k++;
+        if (k >= last) {
+          absent.set(until, last);
+          until = '';
+        }
+      }
     }
     if (s.length > 2000) continue;
     const { indent, from } = indentOf(s);
