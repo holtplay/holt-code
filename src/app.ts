@@ -6,7 +6,7 @@ import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER,
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
   lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Pic, type Run,
-  MARK, spotAt, compareSpots, wordAround, blockAround, textBetween, type Spot,
+  MARK, anchorOf, spotAt, spotOfAnchor, compareSpots, wordAround, blockAround, textBetween, type Spot,
 } from './markdown.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PicturePool, PictureView, type Picture } from './paint.ts';
 import {
@@ -1197,6 +1197,11 @@ export class App {
     const key = `${width} ${this.atlas.fonts[FONT_MD].px} ${this.atlas.fonts[FONT_CODE].px}`;
     if (this.page && this.pageOf === doc && this.pageKey === key) return;
     const top = this.page && this.pageOf === doc ? lineOfY(this.page, this.scrollY) : -1;
+    // What is selected is kept, by where it is in its block, when the page is the same file set anew.
+    const same = this.page !== null && this.pageOf === doc;
+    const picked = same ? this.pageSelection() : null;
+    const forward = picked !== null && picked[0] === this.pageA;
+    const keptA = picked && this.page ? anchorOf(this.page, this.pageA!) : null, keptB = picked && this.page ? anchorOf(this.page, this.pageB!) : null;
     const fonts = this.atlas.fonts;
     const faces: Faces = {
       unit: this.s * this.zoom,
@@ -1230,6 +1235,8 @@ export class App {
       if (at) at.push(r); else this.pageLines.set(r.line, [r]);
     }
     if (top >= 0) this.scrollY = Math.round(yOfLine(this.page, top));
+    const a = keptA ? spotOfAnchor(this.page, keptA, !forward) : null, b = keptB ? spotOfAnchor(this.page, keptB, forward) : null;
+    if (a && b) { this.pageA = a; this.pageB = b; }
   }
 
   private dropPageSelection(): void {
