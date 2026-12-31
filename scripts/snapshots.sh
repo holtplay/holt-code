@@ -32,5 +32,8 @@ shot tabs-close "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=En
 shot tabs-many "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do command=16 --do type=syntax.ts --do wait=8 --do key=Enter --do command=16 --do type=files.ts --do wait=8 --do key=Enter --do command=16 --do type=dom.ts --do wait=8 --do key=Enter --do command=16 --do type=native.ts --do wait=8 --do key=Enter --do command=16 --do type=README.md --do wait=8 --do key=Enter --do command=16 --do type=AGENTS.md --do wait=8 --do key=Enter --do command=16 --do type=package.json --do wait=8 --do key=Enter --do command=16 --do type=tsconfig.json --do wait=8 --do key=Enter --do command=16 --do type=bundle.sh --do wait=8 --do key=Enter --do command=16 --do type=snapshots.sh --do wait=8 --do key=Enter
 shot go-to-line "$ROOT/src/app.ts" --do command=20 --do type=640
 shot go-to-file-line "$ROOT" --do command=16 --do type=syntax.ts:120 --do wait=8 --do key=Enter
+shot menu-tree "$ROOT" --do menu=200,466 --do move=270,520
+shot menu-tab "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do menu=640,40 --do move=700,100
+shot menu-code "$ROOT/src/app.ts" --do down=900,400 --do move=1500,640 --do up=1500,640 --do menu=1300,700
 shot binary "$ROOT/build/holt-code"
 ls -l "$OUT"

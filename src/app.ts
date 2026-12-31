@@ -20,6 +20,12 @@ export interface HostApp {
   recent(): string[];
   /** This folder is now the one the window shows. */
   opened(folder: string): void;
+  /** Show a file or folder in the Finder. */
+  reveal(path: string): void;
+  /** The window is about to show another folder: keep session() of this one now. */
+  leaving(): void;
+  /** What session() gave when this folder was open last, or '' when nothing is remembered. */
+  session(folder: string): string;
   /** The user's home folder, shown as ~ in paths. */
   home: string;
 }
@@ -107,6 +113,8 @@ interface Tab {
   matchAt: number;
   /** What find was looking for then. */
   matchFor: string;
+  /** The file has not been read yet: `doc` holds only its path and name. */
+  unread?: boolean;
   kept: boolean;
 }
 
@@ -120,6 +128,18 @@ function typed(text: string, key: string): string | null {
   return [...ch].length === 1 && ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127 ? text + ch : null;
 }
 
+const M_REVEAL = 1;
+const M_COPY_PATH = 2;
+const M_COPY_RELATIVE = 3;
+const M_CLOSE = 4;
+const M_CLOSE_OTHERS = 5;
+const M_COPY = 6;
+const M_SELECT_ALL = 7;
+
+/** One row of the menu under the pointer; id 0 is a dividing line. */
+interface MenuItem { label: string; id: number }
+
+const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
@@ -150,6 +170,9 @@ export class App {
   private tabReveal = false;
   private hoverTab = -1;
   private hoverClose = false;
+  /** The menu opened with the secondary button: where it is, what it offers, and the file or tab it is about. */
+  private menu: null | { x: number; y: number; items: MenuItem[]; path: string; tab: number } = null;
+  private menuPick = -1;
   /** A line picked out by going to it; -1 for none. */
   private markLine = -1;
   /** Where the view was when the go-to-line field opened, to return to on Escape. */
@@ -265,11 +288,13 @@ export class App {
     let clean = path;
     while (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1);
     this.switcher = false;
+    this.menu = null;
     if (this.palette === 'line') this.lineBack();
     this.palette = null;
     this.pick = -1;
     this.hoverHead = false;
     if (isDirectory(clean)) {
+      this.host.leaving();
       this.tree.open(clean);
       this.history = [];
       this.historyAt = -1;
@@ -281,6 +306,7 @@ export class App {
       this.treeCursor = -1;
       this.selA = this.selB = null;
       this.updateTitle();
+      if (this.restore(this.host.session(clean))) return;
       const readme = this.tree.rows.findIndex((n) => !n.dir && /^readme(\.|$)/i.test(n.name));
       if (readme >= 0) {
         this.treeCursor = readme;
@@ -292,7 +318,9 @@ export class App {
       return;
     }
     const folder = parentOf(clean);
+    let joins = false;
     if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) {
+      this.host.leaving();
       this.tree.open(folder);
       this.dropTabs();
       this.treeScroll = 0;
@@ -301,8 +329,9 @@ export class App {
       this.index = null;
       this.host.opened(folder);
       this.recents = this.host.recent();
+      joins = this.restore(this.host.session(folder));   // the file then joins the tabs the folder had
     }
-    this.openFile(clean, 0, true);
+    this.openFile(clean, 0, true, joins);
     const row = this.tree.reveal(clean);
     if (row >= 0) {
       this.treeCursor = row;
@@ -314,7 +343,7 @@ export class App {
    * Show a file: in its own tab when it has one, else in the tab that is not kept, else in a new tab.
    * `visit` says how it enters the history: 0 as a new entry, 1 as a soft one, 2 not at all. `keep` makes its tab stay.
    */
-  private openFile(path: string, visit = 0, keep = false): void {
+  private openFile(path: string, visit = 0, keep = false, beside = false): void {
     // With nothing shown the history stands past its end; the file closed last, opened again, is that same entry.
     const past = this.history.length;
     if (visit !== 2 && past > 0 && this.historyAt === past && this.history[past - 1].path === path) this.historyAt--;
@@ -336,7 +365,7 @@ export class App {
       if (keep) this.tabs[at].kept = true;
     } else {
       const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept: keep };
-      at = this.tabs.findIndex((t) => !t.kept);
+      at = beside ? -1 : this.tabs.findIndex((t) => !t.kept);   // `beside` leaves the tab that is not kept alone
       if (at >= 0) this.tabs[at] = tab;
       else {
         at = this.tabAt + 1;
@@ -344,6 +373,204 @@ export class App {
       }
     }
     this.show(at);
+  }
+
+  // ---- remembering the tabs of a project ----------------------------------------------------------------------------
+
+  /** The folder the session belongs to, or '' when none is open. */
+  get sessionFolder(): string {
+    return this.tree.root ? this.tree.root.path : '';
+  }
+
+  /**
+   * The open tabs as text, for the host to keep per folder: the index of the shown tab, then a line per tab with
+   * whether it is kept, its top line, and its path.
+   */
+  session(): string {
+    const lineH = this.lineH || 1;
+    const n = this.tabs.length;
+    const from = Math.max(0, Math.min(this.tabAt - (SESSION_TABS >> 1), n - SESSION_TABS));
+    const out: string[] = ['-1'];
+    for (let i = from; i < n && out.length <= SESSION_TABS; i++) {
+      const t = this.tabs[i];
+      if (t.doc.path.includes('\n') || t.doc.path.includes('\t')) continue;   // such a name does not fit a line
+      if (i === this.tabAt) out[0] = String(out.length - 1);
+      const y = i === this.tabAt ? this.scrollY : t.scrollY;
+      out.push(`${t.kept ? 1 : 0}\t${Math.round(y / lineH)}\t${t.doc.path}`);
+    }
+    return out.join('\n');
+  }
+
+  /** Open the tabs session() described, those whose files are still in this project. False when there are none. */
+  private restore(text: string): boolean {
+    const root = this.tree.root;
+    if (!root || text.length === 0) return false;
+    this.layout();
+    const lines = text.split('\n');
+    const want = Number(lines[0]);
+    let at = -1;
+    const tabs: Tab[] = [];
+    for (let i = 1; i < lines.length && tabs.length < SESSION_TABS; i++) {
+      // Only the path is taken now: the file is read when its tab is first shown.
+      const parts = lines[i].split('\t');
+      if (parts.length !== 3) continue;
+      const path = parts[2];
+      if (!path.startsWith(root.path + '/') || stampOf(path) === '' || tabs.some((t) => t.doc.path === path)) continue;
+      // Only one tab can be the one that is not kept.
+      const kept = parts[0] !== '0' || tabs.some((t) => !t.kept);
+      const top = Math.max(0, Number(parts[1]) || 0);
+      if (i - 1 === want) at = tabs.length;
+      const doc = new Document();
+      doc.path = path;
+      doc.name = path.slice(path.lastIndexOf('/') + 1);
+      tabs.push({ doc, unread: true, scrollX: 0, scrollY: top * this.lineH, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept });
+    }
+    if (tabs.length === 0) return false;
+    this.tabs = tabs;
+    this.show(at >= 0 ? at : 0);
+    this.clampScroll();
+    const doc = this.tabs[this.tabAt].doc;
+    this.history = [{ path: doc.path, scrollY: this.scrollY, soft: false }];
+    this.historyAt = 0;
+    this.showInTree(doc.path);
+    return true;
+  }
+
+  // ---- the menu under the pointer --------------------------------------------------------------------------------------
+
+  /** Open the menu for what is at a point; nothing happens where there is nothing to offer. */
+  private openMenu(x: number, y: number): void {
+    const root = this.tree.root;
+    if (!root) return;
+    const about: MenuItem[] = [
+      { label: '拷贝路径', id: M_COPY_PATH }, { label: '拷贝相对路径', id: M_COPY_RELATIVE },
+      { label: '', id: 0 }, { label: '在访达中显示', id: M_REVEAL },
+    ];
+    let items: MenuItem[] = [];
+    let path = '';
+    const tab = this.overDivider(x) ? -1 : this.tabHit(x, y).index;
+    const row = this.rowAt(x, y);
+    if (tab >= 0) {
+      path = this.tabs[tab].doc.path;
+      items = [{ label: '关闭', id: M_CLOSE }];
+      if (this.tabs.length > 1) items.push({ label: '关闭其他', id: M_CLOSE_OTHERS });
+      items.push({ label: '', id: 0 }, ...about);
+    } else if (row >= 0) {
+      path = this.tree.rows[row].path;
+      items = about;
+    } else if (this.doc && x >= this.codeX && y >= this.tabH) {
+      path = this.doc.path;
+      if (this.doc.isText && y >= this.codeTop) {
+        if (this.selection()) items.push({ label: '拷贝', id: M_COPY });
+        items.push({ label: '全选', id: M_SELECT_ALL }, { label: '', id: 0 });
+      }
+      items.push(...about);
+    } else return;
+    this.menu = { x, y, items, path, tab };
+    this.menuPick = -1;
+    this.hoverRow = row;
+    this.host.setCursor(0);
+  }
+
+  private closeMenu(): void {
+    if (!this.menu) return;
+    this.menu = null;
+    this.rehover();
+  }
+
+  /** Where the menu is drawn: at the pointer, moved in from the window's edges. */
+  private menuBox(): Box & { rowH: number; gapH: number; pad: number } {
+    const m = this.menu!;
+    const L = this.over;
+    const rowH = this.px(28), gapH = this.px(9), pad = this.px(5);
+    let w = 0, h = pad * 2;
+    for (const it of m.items) {
+      if (it.id === 0) h += gapH;
+      else { h += rowH; w = Math.max(w, L.measure(FONT_UI, it.label)); }
+    }
+    w = Math.ceil(w) + this.px(48) + pad * 2;
+    const edge = this.px(6);
+    // Below and to the right of the pointer; where it does not fit there, above or to the left, so that no row is
+    // under the pointer before it moves.
+    const x = m.x + w + edge <= this.w ? m.x + 1 : m.x - w - 1;
+    const y = m.y + h + edge <= this.h ? m.y + 1 : m.y - h - 1;
+    return { x: Math.max(edge, x), y: Math.max(edge, y), w, h, rowH, gapH, pad };
+  }
+
+  /** Index of the menu's row under a point; -1 on a dividing line or outside. */
+  private menuItemAt(x: number, y: number): number {
+    const m = this.menu;
+    if (!m) return -1;
+    const b = this.menuBox();
+    if (x < b.x || x >= b.x + b.w) return -1;
+    let top = b.y + b.pad;
+    for (let i = 0; i < m.items.length; i++) {
+      const h = m.items[i].id === 0 ? b.gapH : b.rowH;
+      if (y >= top && y < top + h) return m.items[i].id === 0 ? -1 : i;
+      top += h;
+    }
+    return -1;
+  }
+
+  private drawMenu(): void {
+    const m = this.menu!;
+    const L = this.over;
+    const b = this.menuBox();
+    L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(9));
+    L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(8));
+    let y = b.y + b.pad;
+    for (let i = 0; i < m.items.length; i++) {
+      const it = m.items[i];
+      if (it.id === 0) {
+        L.rect(b.x, y + Math.floor(b.gapH / 2), b.w, 1, C.panelEdge);
+        y += b.gapH;
+        continue;
+      }
+      if (i === this.menuPick) L.rect(b.x + b.pad, y, b.w - b.pad * 2, b.rowH, C.accent, 1, this.px(5));
+      L.text(FONT_UI, it.label, b.x + b.pad + this.px(12), this.uiTop(y, b.rowH, FONT_UI), i === this.menuPick ? 0xffffff : C.text);
+      y += b.rowH;
+    }
+  }
+
+  /** Move the menu's highlight to the next (1) or previous (-1) row that can be chosen. */
+  private stepMenu(dir: number): void {
+    const m = this.menu;
+    if (!m) return;
+    const n = m.items.length;
+    let i = this.menuPick < 0 ? (dir > 0 ? -1 : n) : this.menuPick;
+    for (let k = 0; k < n; k++) {
+      i = (i + dir + n) % n;
+      if (m.items[i].id !== 0) { this.menuPick = i; return; }
+    }
+  }
+
+  private runMenu(index: number): void {
+    const m = this.menu;
+    if (!m) return;
+    const it = m.items[index];
+    this.closeMenu();
+    if (!it) return;
+    const root = this.tree.root;
+    if (it.id === M_REVEAL) this.host.reveal(m.path);
+    else if (it.id === M_COPY_PATH) this.host.copy(m.path);
+    else if (it.id === M_COPY_RELATIVE) {
+      this.host.copy(root && m.path.startsWith(root.path + '/') ? m.path.slice(root.path.length + 1) : m.path);
+    } else if (it.id === M_COPY) this.command(CMD_COPY);
+    else if (it.id === M_SELECT_ALL) this.command(CMD_SELECT_ALL);
+    else if (it.id === M_CLOSE) {
+      this.closeTab(m.tab);
+      this.layout();
+      this.hoverTabAt(this.mx, this.my);
+    } else if (it.id === M_CLOSE_OTHERS) {
+      const keep = this.tabs[m.tab];
+      if (!keep) return;
+      this.stash();
+      this.tabs = [keep];
+      this.tabAt = -1;
+      this.tabScroll = 0;
+      this.openFile(keep.doc.path);
+      this.showInTree(keep.doc.path);
+    }
   }
 
   private read(path: string): Document {
@@ -368,7 +595,10 @@ export class App {
     const t = this.tabs[at];
     this.tabAt = at;
     const stamp = stampOf(t.doc.path);
-    if (stamp !== '' && stamp !== t.doc.stamp) {
+    if (t.unread) {
+      t.unread = false;
+      t.doc = this.read(t.doc.path);
+    } else if (stamp !== '' && stamp !== t.doc.stamp) {
       t.doc = this.read(t.doc.path);
       t.selA = t.selB = null;
       t.matchAt = -1;
@@ -434,6 +664,10 @@ export class App {
    * False when there was nothing to close.
    */
   closeTab(at = this.tabAt): boolean {
+    if (this.menu) {
+      this.closeMenu();
+      return true;
+    }
     if (this.palette || this.switcher) {
       this.closePalette();
       this.closeSwitcher();
@@ -521,6 +755,7 @@ export class App {
     const x = this.scrollX, y = this.scrollY;
     const was = this.matches[this.matchIndex];
     this.doc = this.read(doc.path);
+    if (this.menu && this.menu.path === doc.path) this.closeMenu();
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
@@ -699,6 +934,7 @@ export class App {
 
     if (this.switcher) this.drawSwitcher();
     if (this.palette) this.drawPalette();
+    if (this.menu) this.drawMenu();
 
     if (this.dropping) {
       const t = this.px(3);
@@ -1507,6 +1743,7 @@ export class App {
       this.hoverButton = false;
       this.hoverHead = false;
       this.hoverTab = -1;
+      this.menuPick = -1;
       if (!this.tree.root) {
         this.pick = -1;
         this.recents = this.host.recent();   // another window may have opened a folder meanwhile
@@ -1518,6 +1755,17 @@ export class App {
     if (kind === POINTER_UP) {
       this.drag = null;
       return;
+    }
+
+    // Control with the main button is the secondary button.
+    const second = button === 1 || (button === 0 && (mods & MOD_CTRL) !== 0);
+    if (this.menu) {
+      // The menu takes the pointer: a press on a row chooses it, a press anywhere else closes the menu.
+      const at = this.menuItemAt(x, y);
+      if (kind === POINTER_MOVE) { this.menuPick = at; return; }
+      if (at >= 0) { this.runMenu(at); return; }
+      this.closeMenu();
+      if (!second) return;
     }
 
     if (this.palette) {
@@ -1580,13 +1828,14 @@ export class App {
 
     // POINTER_DOWN
     const tab = this.overDivider(x) ? { index: -1, close: false } : this.tabHit(x, y);
-    if (tab.index >= 0 && (button === 2 || (button === 0 && tab.close))) {
+    if (tab.index >= 0 && (button === 2 || (button === 0 && tab.close && !second))) {
       // The close button, or the middle button anywhere on the tab.
       this.closeTab(tab.index);
       this.layout();
       this.hoverTabAt(x, y);
       return;
     }
+    if (second) { this.openMenu(x, y); return; }
     if (button !== 0) return;
     if (tab.index >= 0) {
       if (clicks >= 2) this.tabs[tab.index].kept = true;
@@ -1683,6 +1932,10 @@ export class App {
 
   wheel(x: number, y: number, dx: number, dy: number): void {
     this.layout();
+    if (this.menu) {
+      if (dx !== 0 || dy !== 0) this.closeMenu();
+      return;
+    }
     if (this.palette) {
       if (this.hitAt(x, y) >= 0 && dy !== 0) {
         this.hitScroll += dy > 0 ? 1 : -1;
@@ -1709,6 +1962,12 @@ export class App {
 
   key(name: string, mods: number): void {
     this.layout();
+    if (this.menu) {
+      if (name === 'ArrowDown' || name === 'ArrowUp') this.stepMenu(name === 'ArrowDown' ? 1 : -1);
+      else if (name === 'Enter' && this.menuPick >= 0) this.runMenu(this.menuPick);
+      else this.closeMenu();
+      return;
+    }
     if ((mods & MOD_CTRL) !== 0) {
       if (name === 'Tab' && !this.palette && !this.switcher) this.stepTab((mods & MOD_SHIFT) !== 0 ? -1 : 1);
       return;
@@ -1797,6 +2056,7 @@ export class App {
   }
 
   command(id: number): void {
+    this.closeMenu();
     if (id === CMD_SWITCH_PROJECT) {
       if (this.switcher) this.closeSwitcher();
       else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }

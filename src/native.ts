@@ -89,6 +89,44 @@ function opened(folder: string): void {
   } catch { /* not worth failing over */ }
 }
 
+// ---- the tabs that were open in each folder -----------------------------------------------------------------------------
+// One small file per folder, named by a hash of its path; the path is its first line, so that two folders with the same
+// hash do not get each other's tabs.
+const sessionDir = join(stateDir, 'sessions');
+function sessionFile(folder: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < folder.length; i++) h = Math.imul(h ^ folder.charCodeAt(i), 0x01000193);
+  return join(sessionDir, (h >>> 0).toString(16));
+}
+function session(folder: string): string {
+  if (!persist) return '';
+  try {
+    const text = readFileSync(sessionFile(folder), 'utf8');
+    const nl = text.indexOf('\n');
+    return nl >= 0 && text.slice(0, nl) === folder ? text.slice(nl + 1) : '';
+  } catch { return ''; }
+}
+let sessionSaved = '';
+/**
+ * Write the window's tabs down. The regular check writes only what is not what this window wrote last; `always`
+ * is for the moments that count (closing, leaving the folder), when another window may have written since.
+ */
+function saveSession(always = false): void {
+  if (!persist || !app) return;
+  const folder = app.sessionFolder;
+  if (!folder || folder.includes('\n')) return;
+  const text = folder + '\n' + app.session();
+  if (!always && text === sessionSaved) return;
+  try {
+    mkdirSync(sessionDir, { recursive: true });
+    const file = sessionFile(folder);
+    const draft = `${file}.${process.pid}`;
+    writeFileSync(draft, text);
+    renameSync(draft, file);
+    sessionSaved = text;
+  } catch { /* not worth failing over */ }
+}
+
 // ---- the stage ------------------------------------------------------------------------------------------------------
 let app: App | null = null;
 let atlas: GlyphAtlas | null = null;
@@ -102,6 +140,13 @@ const hostApp: HostApp = {
   copy(text) { copyText(text); },
   readImage(path) { return readImage(path, 4096); },
   setCursor(kind) { win?.setCursor(CURSORS[kind] ?? 'default'); },
+  reveal(path) {
+    const child = spawn('/usr/bin/open', ['-R', path], { detached: true, stdio: 'ignore' });
+    child.on('error', () => { /* nothing to show it in */ });
+    child.unref();
+  },
+  leaving() { saveSession(true); },
+  session,
   recent,
   opened,
   home: homedir(),
@@ -147,7 +192,8 @@ function frame(game: Game, timeMs: number): void {
 
 function openPath(path: string): void {
   app?.openPath(path);
-  remember(path);
+  // The folder, not the file it was opened by: the next start then brings back the folder's tabs as they were left.
+  remember((app && app.sessionFolder) || path);
 }
 
 function keyName(key: string): string {
@@ -186,6 +232,7 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
       app.pointer(0, a, b, 0, 0, 0); app.pointer(1, a, b, 0, n, 0); app.pointer(2, a, b, 0, n, 0);
     } else if (k === 'move') app.pointer(0, a, b, 0, 0, 0);
     else if (k === 'down') app.pointer(1, a, b, 0, 1, 0);
+    else if (k === 'menu') { app.pointer(0, a, b, 0, 0, 0); app.pointer(1, a, b, 1, 1, 0); app.pointer(2, a, b, 1, 1, 0); }
     else if (k === 'up') app.pointer(2, a, b, 0, 1, 0);
     else if (k === 'wheel') app.wheel(width * 0.7, height * 0.5, a, b);
     else if (k === 'key') app.key(v, 0);
@@ -254,7 +301,7 @@ function run(startPath: string): void {
     else if (e.type === 'key') app.key(keyName(e.key), e.mods);
     else if (e.type === 'menu') {
       if (e.id === CMD_OPEN) wantPick = true;
-      else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
+      else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { saveSession(true); w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
       else if (e.id === CMD_NEW_WINDOW) openNewWindow();
       else app.command(e.id);
     }
@@ -264,7 +311,7 @@ function run(startPath: string): void {
       app.resize(e.width, e.height, e.scale);
     } else if (e.type === 'drop') app.setDropping(e.over);
     else if (e.type === 'open') { app.setDropping(false); openPath(e.path); }
-    else if (e.type === 'close') { w.close(); process.exit(0); }
+    else if (e.type === 'close') { saveSession(true); w.close(); process.exit(0); }
     if (wantPick) {
       wantPick = false;
       const p = pickPath();
@@ -277,7 +324,7 @@ function run(startPath: string): void {
     frame(game, t);
     if (app && app.busy) w.requestFrame();
   };
-  setInterval(() => { if (app && app.poll()) w.requestFrame(); }, 1000);
+  setInterval(() => { if (app && app.poll()) w.requestFrame(); saveSession(); }, 1000);
   // A frame drawn before the window is on screen may never be shown, and nothing asks for another until there is
   // input: draw again a few times while the window comes up.
   for (const ms of [60, 250, 800]) setTimeout(() => w.requestFrame(), ms);
