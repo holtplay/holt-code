@@ -267,7 +267,13 @@ function run(startPath: string): void {
       if (p) openPath(p);
     }
   };
-  w.onFrame = (t) => frame(game, t);
+  // The window draws when something happens to it. Two things happen without it: the palette works through the
+  // project a slice per frame, and files change on disk.
+  w.onFrame = (t) => {
+    frame(game, t);
+    if (app && app.busy) w.requestFrame();
+  };
+  setInterval(() => { if (app && app.poll()) w.requestFrame(); }, 1000);
 }
 
 const args = process.argv.slice(2);

@@ -150,7 +150,6 @@ export class App {
   /** Files that were shown, for going back and forward. A soft entry came from walking the tree with the arrow keys. */
   private history: { path: string; scrollY: number; soft: boolean }[] = [];
   private historyAt = -1;
-  private checkedAt = 0;
 
   private findOpen = false;
   private findQuery = '';
@@ -317,20 +316,21 @@ export class App {
     this.showInTree(to.path);
   }
 
-  /** Once a second: show what is on disk now, when the open file or a listed folder changed. */
-  private watch(): void {
-    const t = Date.now();
-    if (t - this.checkedAt < 1000) return;
-    this.checkedAt = t;
+  /**
+   * Compare what is shown with the disk, and take over what changed: the open file and the listed folders.
+   * The host calls this about once a second; true means there is something new to draw.
+   */
+  poll(): boolean {
     const at = this.tree.rows[this.treeCursor];
-    if (this.tree.refresh()) {
+    const listed = this.tree.refresh();
+    if (listed) {
       this.treeCursor = at ? this.tree.rows.findIndex((r) => r.path === at.path) : -1;
       this.hoverRow = -1;
     }
     const doc = this.doc;
-    if (!doc) return;
+    if (!doc) return listed;
     const stamp = stampOf(doc.path);
-    if (stamp === '' || stamp === doc.stamp) return;   // a file that is gone stays as it was read
+    if (stamp === '' || stamp === doc.stamp) return listed;   // a file that is gone stays as it was read
     const x = this.scrollX, y = this.scrollY;
     const was = this.matches[this.matchIndex];
     this.doc = Document.open(doc.path, (p) => this.host.readImage(p));
@@ -347,6 +347,12 @@ export class App {
     this.scrollX = x;
     this.scrollY = y;
     this.clampScroll();
+    return true;
+  }
+
+  /** True while the palette still has files to list or read: the host keeps drawing frames until it is false. */
+  get busy(): boolean {
+    return !!this.palette && !!this.index && (!this.index.done || this.searching());
   }
 
   /** Files are being dragged over the window (true) or have left it (false). */
@@ -483,7 +489,6 @@ export class App {
   // ---- drawing -------------------------------------------------------------------------------------------------
 
   draw(): void {
-    this.watch();
     this.work();
     this.layout();
     const { w, h } = this;
@@ -811,7 +816,7 @@ export class App {
         const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.bright, 1, right);
         if (slash > 0) L.text(FONT_UI, hit.path.slice(0, slash), nameEnd + this.px(10), uy, C.faint, 1, right);
       } else {
-        const textX = x + this.px(250);
+        const textX = x + this.px(220);
         const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.text, 1, textX - this.px(60));
         L.text(FONT_UI, `:${hit.line + 1}`, nameEnd, uy, C.faint, 1, textX - this.px(24));
         const cy = this.uiTop(y, b.rowH, FONT_CODE);

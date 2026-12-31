@@ -234,9 +234,32 @@ export class ProjectFiles {
   readonly lower: string[] = [];
   done = false;
   private readonly pending: string[] = [''];
+  // What the project's own .gitignore leaves out, as far as its plain lines say: names, paths from the root, *.ext.
+  private readonly names = new Set<string>(SKIPPED);
+  private readonly paths = new Set<string>();
+  private readonly endings: string[] = [];
 
   constructor(root: string) {
     this.root = root;
+    let lines: string[] = [];
+    try { lines = readFileSync(join(root, '.gitignore'), 'utf8').split('\n'); } catch { /* none */ }
+    for (let line of lines) {
+      line = line.trim();
+      if (line.length === 0 || line.startsWith('#') || line.startsWith('!')) continue;
+      if (line.endsWith('/')) line = line.slice(0, -1);
+      const anchored = line.startsWith('/');
+      if (anchored) line = line.slice(1);
+      if (/^\*[^*?\[\/]+$/.test(line)) this.endings.push(line.slice(1));
+      else if (/[*?\[]/.test(line) || line.length === 0) continue;   // other patterns are not understood: keep the files
+      else if (anchored || line.includes('/')) this.paths.add(line);
+      else this.names.add(line);
+    }
+  }
+
+  private left(name: string, rel: string): boolean {
+    if (this.names.has(name) || this.paths.has(rel)) return true;
+    for (const e of this.endings) if (name.endsWith(e)) return true;
+    return false;
   }
 
   /** Read folders until the clock passes `deadline` (Date.now() milliseconds). */
@@ -251,8 +274,8 @@ export class ProjectFiles {
         continue;
       }
       for (const e of entries) {
-        if (SKIPPED.has(e.name)) continue;
         const r = rel ? rel + '/' + e.name : e.name;
+        if (this.left(e.name, r)) continue;
         // Links to folders are not followed: they can loop.
         if (e.isDirectory()) this.pending.push(r);
         else if (e.isFile() || (e.isSymbolicLink() && !isDirectory(join(this.root, r)))) { this.files.push(r); this.lower.push(r.toLowerCase()); }
