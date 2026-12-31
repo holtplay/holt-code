@@ -197,6 +197,11 @@ const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
+/** Whether a character is part of a word of code: a letter, a digit, _ or $. */
+function isWordCode(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
+}
+
 interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
 
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
@@ -2326,6 +2331,8 @@ export class App {
         mi = lo;
       }
       const qn = this.findQuery.length;
+      // The word that is selected is marked wherever else it stands in view.
+      const echo = this.drag === 'select' ? '' : this.wordSelected(sel);
 
       for (let i = first; i < doc.lines.length; i++) {
         const row0 = map.firstRow(i);
@@ -2340,6 +2347,35 @@ export class App {
         if (marked) {
           L.rect(textLeft, y0 + r0 * lineH, viewW, (r1 - r0) * lineH, C.accent, 0.16);
           G.rect(x0, y0 + r0 * lineH, this.gutterW, (r1 - r0) * lineH, C.accent, 0.16);
+        }
+
+        if (echo) {
+          // Of a line that is not folded, only what is in view is looked at: a line can be very long.
+          const single = count === 1;
+          let from = 0, to = line.length;
+          if (single && line.length > 2000) {
+            from = Math.max(0, this.xToCol(line, rows, 0, textLeft - originX) - echo.length);
+            to = Math.min(line.length, this.xToCol(line, rows, 0, right - originX) + echo.length);
+            const c = line.charCodeAt(from);
+            if (from > 0 && c >= 0xdc00 && c < 0xe000) from--;   // not from the middle of a character
+          } else if (!single && r0 > 0) from = Math.max(0, rows.starts[r0] - echo.length);   // the rows above are not in view
+          let seen = 0, tried = 0;
+          let known = from, cells = single ? this.cellsTo(line, from) : 0;   // cells up to a character already walked to
+          for (let at = line.indexOf(echo, from); at >= 0 && at < to && seen < 2000 && tried < 20000; at = line.indexOf(echo, at + echo.length)) {
+            tried++;
+            const end = at + echo.length;
+            if (r1 < count && at >= rows.starts[r1]) break;   // on a row below the pane, and so are the rest
+            if (r0 > 0 && end <= rows.starts[r0]) continue;   // on a row above it
+            if ((at > 0 && isWordCode(line.charCodeAt(at - 1))) || (end < line.length && isWordCode(line.charCodeAt(end)))) continue;
+            if (sel && i === sel[0].line && at === sel[0].col) continue;   // the one that is selected
+            seen++;
+            if (single) {
+              cells = this.cellsTo(line, at, known, cells);
+              const wide = this.cellsTo(line, end, at, cells);
+              known = at;
+              L.rect(originX + cells * cellW, y0 + 1, (wide - cells) * cellW, lineH - 2, C.selection, 0.45, this.px(3));
+            } else this.band(line, rows, at, end, false, r0, r1, y0, originX, 1, C.selection, 0.45, this.px(3));
+          }
         }
 
         for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
@@ -2666,7 +2702,7 @@ export class App {
         this.selB = p.line + 1 < doc.lines.length ? { line: p.line + 1, col: 0 } : { line: p.line, col: doc.lines[p.line].length };
       } else if (clicks === 2) {
         const line = doc.lines[p.line];
-        const word = (c: number) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
+        const word = isWordCode;
         let a = Math.min(p.col, Math.max(0, line.length - 1)), b = a;
         if (line.length > 0 && word(line.charCodeAt(a))) {
           while (a > 0 && word(line.charCodeAt(a - 1))) a--;
@@ -2917,6 +2953,15 @@ export class App {
     } else if ((id === CMD_FIND_NEXT || id === CMD_FIND_PREVIOUS) && this.findOpen) {
       this.stepMatch(id === CMD_FIND_NEXT ? 1 : -1);
     }
+  }
+
+  /** The selection when it is one whole word of code, else ''. */
+  private wordSelected(sel: [Pos, Pos] | null): string {
+    if (!sel || !this.doc || sel[0].line !== sel[1].line) return '';
+    const line = this.doc.lines[sel[0].line], a = sel[0].col, b = sel[1].col;
+    if (b - a > 200 || (a > 0 && isWordCode(line.charCodeAt(a - 1))) || (b < line.length && isWordCode(line.charCodeAt(b)))) return '';
+    for (let k = a; k < b; k++) if (!isWordCode(line.charCodeAt(k))) return '';
+    return line.slice(a, b);
   }
 
   private selectedText(): string {
