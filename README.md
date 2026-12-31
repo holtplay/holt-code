@@ -7,7 +7,11 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 ## What it does
 
 - Opens a folder or a single file (menu, drag and drop, or a path on the command line).
-- File tree with folders that expand and collapse; a draggable divider; the sidebar can be hidden.
+- File tree with an icon per kind of file, folders that expand and collapse, a draggable divider; the sidebar can be hidden.
+- The folders that were open before are listed at start, and from the tree's header to switch between projects.
+- Go to a file by typing part of its name (Cmd+P); search every file of the project (Shift+Cmd+F); both leave out what `.gitignore` names.
+- Back and forward through the files that were shown (Cmd+[ and Cmd+]).
+- The open file and the tree follow changes on disk.
 - Image files are shown as pictures (fit to the pane, zoomable).
 - Syntax highlighting, line numbers, text selection and copy, find in file, zoom, scrolling in both directions.
 - Read-only: it never writes to the files it shows.
