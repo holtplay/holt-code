@@ -285,6 +285,11 @@ const ST_MULTI = 100;
 const ST_FENCE = 200;
 const ST_TAG = 300;
 
+/** Whether a line that ends in this state leaves a string or a comment open (a tag that is open is neither). */
+export function leavesTextOpen(state: number): boolean {
+  return state !== 0 && state !== ST_TAG;
+}
+
 export interface LineTokens {
   tokens: number[];
   state: number;

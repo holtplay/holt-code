@@ -2,7 +2,7 @@
 
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import { languageFor, tokenizeLine, type Language } from './syntax.ts';
+import { languageFor, leavesTextOpen, tokenizeLine, type Language } from './syntax.ts';
 
 export interface TreeNode {
   name: string;
@@ -216,7 +216,7 @@ export class Document {
   /** Whether a string or a comment that is open at the end of a line goes on into the next one. */
   runsOn(line: number): boolean {
     this.tokensOf(line);
-    return this.states[line + 1] !== 0;
+    return leavesTextOpen(this.states[line + 1]);
   }
 }
 
