@@ -7,6 +7,7 @@ export const ICON_TEXT = 4;
 export const ICON_IMAGE = 5;
 export const ICON_CHEVRON = 6;
 export const ICON_SEARCH = 7;
+export const ICON_CLOSE = 8;
 
 // Shapes are described on a 16 x 16 grid as signed distances (negative inside).
 function box(u: number, v: number, x: number, y: number, w: number, h: number, r: number): number {
@@ -54,6 +55,9 @@ function shade(kind: number, u: number, v: number, k: number): number {
   }
   if (kind === ICON_SEARCH) {
     return Math.max(fill(Math.abs(Math.hypot(u - 7, v - 7) - 4) - 0.7), fill(segment(u, v, 10.2, 10.2, 13.4, 13.4) - 0.8));
+  }
+  if (kind === ICON_CLOSE) {
+    return fill(Math.min(segment(u, v, 4.8, 4.8, 11.2, 11.2), segment(u, v, 11.2, 4.8, 4.8, 11.2)) - 0.65);
   }
   return 0;
 }

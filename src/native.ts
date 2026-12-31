@@ -9,13 +9,14 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
 const CMD_OPEN = 10;
 const CMD_CLOSE = 11;
 const CMD_NEW_WINDOW = 12;
+const CMD_CLOSE_WINDOW = 21;
 const FONT_KINDS: FontKind[] = ['mono', 'ui', 'ui-semibold', 'mono-semibold'];
 const CURSORS = ['default', 'pointer', 'col-resize', 'text'];
 const POINTER_KIND: Record<string, number> = { move: 0, down: 1, up: 2, leave: 3 };
@@ -188,6 +189,8 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'up') app.pointer(2, a, b, 0, 1, 0);
     else if (k === 'wheel') app.wheel(width * 0.7, height * 0.5, a, b);
     else if (k === 'key') app.key(v, 0);
+    else if (k === 'cmdkey') app.key(v, 8);
+    else if (k === 'close') app.closeTab();
     else if (k === 'type') { for (const ch of v) app.key(ch === ' ' ? 'Space' : ch, 0); }
     else if (k === 'drop') app.setDropping(v === '1');
     else if (k === 'command') app.command(a);
@@ -220,13 +223,14 @@ function run(startPath: string): void {
     width: 1180, height: 760, title: 'Holt Code',
     menus: [
       { title: 'Holt Code', items: [] },
-      { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭', key: 'w', id: CMD_CLOSE }] },
+      { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭标签页', key: 'w', id: CMD_CLOSE }, { title: '关闭窗口', key: 'W', id: CMD_CLOSE_WINDOW }] },
       { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
         null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
         null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
       ] },
       { title: '前往', items: [
-        { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE },
+        { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE }, { title: '前往行…', key: 'l', id: CMD_GO_TO_LINE },
+        null, { title: '下一个标签页', key: '}', id: CMD_NEXT_TAB }, { title: '上一个标签页', key: '{', id: CMD_PREVIOUS_TAB },
         null, { title: '后退', key: '[', id: CMD_BACK }, { title: '前进', key: ']', id: CMD_FORWARD },
       ] },
       { title: '显示', items: [
@@ -250,7 +254,7 @@ function run(startPath: string): void {
     else if (e.type === 'key') app.key(keyName(e.key), e.mods);
     else if (e.type === 'menu') {
       if (e.id === CMD_OPEN) wantPick = true;
-      else if (e.id === CMD_CLOSE) { w.close(); process.exit(0); }
+      else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
       else if (e.id === CMD_NEW_WINDOW) openNewWindow();
       else app.command(e.id);
     }
@@ -274,6 +278,9 @@ function run(startPath: string): void {
     if (app && app.busy) w.requestFrame();
   };
   setInterval(() => { if (app && app.poll()) w.requestFrame(); }, 1000);
+  // A frame drawn before the window is on screen may never be shown, and nothing asks for another until there is
+  // input: draw again a few times while the window comes up.
+  for (const ms of [60, 250, 800]) setTimeout(() => w.requestFrame(), ms);
 }
 
 const args = process.argv.slice(2);

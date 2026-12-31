@@ -9,6 +9,8 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 - Opens a folder or a single file (menu, drag and drop, or a path on the command line).
 - File tree with an icon per kind of file, folders that expand and collapse, a draggable divider; the sidebar can be hidden.
 - The folders that were open before are listed at start, and from the tree's header to switch between projects.
+- Tabs: one press in the tree shows a file in the tab that is not kept, two presses (or opening it by name) keep its tab. Cmd+W closes the tab, Shift+Cmd+] and Shift+Cmd+[ or Cmd+1…9 move between them.
+- Go to a line (Cmd+L, or `name:120` in go to file).
 - Go to a file by typing part of its name (Cmd+P); search every file of the project (Shift+Cmd+F); both leave out what `.gitignore` names.
 - Back and forward through the files that were shown (Cmd+[ and Cmd+]).
 - The open file and the tree follow changes on disk.
