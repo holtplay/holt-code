@@ -46,4 +46,8 @@ shot light-search "$ROOT" --do look=light --do command=17 --do type=scroll --do 
 shot light-find "$ROOT/src/app.ts" --do look=light --do command=7 --do type=scroll --do command=8
 shot light-welcome --do look=light --do "recent=$ROOT" --do "recent=$ROOT/src" --do "recent=$HOME"
 shot light-image "$ROOT/docs/screenshot.png" --do look=light
+shot find-compose "$ROOT/AGENTS.md" --do command=7 --do text=界面 --do "compose=wen zi"
+shot search-text "$ROOT" --do command=17 --do text=查找 --do wait=40
+shot tab-carry "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do command=16 --do type=syntax.ts --do wait=8 --do key=Enter --do down=640,36 --do move=1230,36
+shot light-tab-carry "$ROOT" --do look=light --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do down=1080,36 --do move=700,36
 ls -l "$OUT"

@@ -182,7 +182,7 @@ const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
-type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select';
+type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'tab';
 
 export class App {
   private readonly scene: Scene;
@@ -263,6 +263,14 @@ export class App {
   private my = -1;
   private drag: Drag = null;
   private dragOffset = 0;
+  /** A tab in hand: where the press was, and whether the pointer has gone far enough from there to carry it. */
+  private dragFrom = 0;
+  private carrying = false;
+  /** Text the input method is still composing, shown after the field's text; and the field it belongs to. */
+  private compose = '';
+  private composeIn = '';
+  /** Where the caret of the field that takes text was drawn in this frame. */
+  private caret: Box | null = null;
   private selA: Pos | null = null;
   private selB: Pos | null = null;
 
@@ -910,6 +918,56 @@ export class App {
     if (this.focus === 'find') this.focus = 'code';
   }
 
+  /**
+   * The text of the field that takes input, then what the input method is still composing (underlined), then the
+   * caret. `top` and `height` are the caret's.
+   */
+  private field(L: Layer, font: number, text: string, x: number, ty: number, limit: number, top: number, height: number): void {
+    let end = L.text(font, text, x, ty, C.bright, 1, limit);
+    if (this.compose) {
+      const from = end;
+      end = L.text(font, this.compose, end, ty, C.bright, 1, limit);
+      L.rect(from, top + height, end - from, Math.max(1, this.px(1)), C.dim);
+    }
+    const w = Math.max(1, this.px(1));
+    L.rect(end + 1, top, w, height, C.bright);
+    this.caret = { x: end + 1, y: top, w, h: height };
+  }
+
+  /** The field that takes text now: '' when none does. */
+  private taking(): string {
+    if (this.menu) return '';
+    if (this.palette) return this.palette;
+    return !this.switcher && this.tree.root && this.doc && this.doc.isText && this.findOpen && this.focus === 'find' ? 'find' : '';
+  }
+
+  /** Where text is being taken (the caret, and which field), or null: the window turns the input method on by it. */
+  input(): { field: string; x: number; y: number; w: number; h: number } | null {
+    const field = this.taking();
+    return field && this.caret ? { field, ...this.caret } : null;
+  }
+
+  /** Text from the input method: finished (`done`), or still being composed and shown after the field's text. */
+  text(text: string, done: boolean): void {
+    const field = this.taking();
+    this.compose = '';
+    if (!field) return;
+    let clean = '';
+    for (const ch of text) {
+      const c = ch.codePointAt(0)!;
+      if (c >= 32 && c !== 127 && !(c >= 0xf700 && c <= 0xf8ff)) clean += ch;   // no control keys, no function keys
+    }
+    if (!done) {
+      this.compose = clean;
+      this.composeIn = field;
+      return;
+    }
+    for (const ch of clean) {
+      if (this.taking() !== field) break;
+      this.key(ch === ' ' ? 'Space' : ch, 0);
+    }
+  }
+
   private findField(): { x: number; y: number; w: number; h: number } {
     const w = Math.min(this.px(280), Math.max(this.px(120), this.w - this.codeX - this.px(32)));
     const h = this.px(26);
@@ -1051,6 +1109,8 @@ export class App {
     this.chrome.begin(0, 0, w, h);
     this.over.begin(0, 0, w, h);
     this.pictureView.hide();
+    this.caret = null;
+    if (this.compose && this.taking() !== this.composeIn) this.compose = '';
 
     if (!this.tree.root) this.drawWelcome();
     else {
@@ -1401,8 +1461,7 @@ export class App {
       L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
       L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
       L.text(FONT_CODE, ':', b.x + this.px(16), ty, C.faint);
-      const end = L.text(FONT_CODE, this.query, b.x + this.px(30), ty, C.bright, 1, b.x + b.w - totalW - this.px(16));
-      L.rect(end + 1, b.y + this.px(13), Math.max(1, this.px(1)), b.inputH - this.px(26), C.bright);
+      this.field(L, FONT_CODE, this.query, b.x + this.px(30), ty, b.x + b.w - totalW - this.px(16), b.y + this.px(13), b.inputH - this.px(26));
       L.text(FONT_CODE, total, b.x + b.w - totalW, ty, C.faint);
       return;
     }
@@ -1414,8 +1473,7 @@ export class App {
     const count = search && this.query.length >= 2 ? `${this.hits.length}${this.hits.length >= HITS_MAX ? '+' : ''}` : '';
     const countW = count ? L.measure(FONT_UI, count) + this.px(16) : 0;
     L.icon(search ? ICON_SEARCH : ICON_FILE, b.x + this.px(14), b.y + Math.round((b.inputH - icon) / 2), C.dim);
-    const end = L.text(FONT_UI, this.query, b.x + this.px(42), ty, C.bright, 1, b.x + b.w - countW - this.px(16));
-    L.rect(end + 1, b.y + this.px(13), Math.max(1, this.px(1)), b.inputH - this.px(26), C.bright);
+    this.field(L, FONT_UI, this.query, b.x + this.px(42), ty, b.x + b.w - countW - this.px(16), b.y + this.px(13), b.inputH - this.px(26));
     if (count) L.text(FONT_UI, count, b.x + b.w - countW, ty, this.hits.length || this.searching() ? C.dim : C.bad);
     if (b.shown > 0) L.rect(b.x, b.y + b.inputH - 1, b.w, 1, C.panelEdge);
     if (this.searching() && this.index) {
@@ -1583,6 +1641,33 @@ export class App {
     return out;
   }
 
+  /** Where the left edge of the tab in hand is drawn: under the pointer, within the strip. */
+  private carriedX(w: number): number {
+    return Math.max(this.codeX, Math.min(this.w - w, this.mx - this.dragOffset));
+  }
+
+  /** The tab in hand follows the pointer: it takes the place of each neighbour whose middle its own middle passes. */
+  private carryTab(x: number): void {
+    if (!this.carrying && Math.abs(x - this.dragFrom) < this.px(6)) return;
+    this.carrying = true;
+    const at = this.tabAt;
+    if (at < 0) return;
+    this.tabs[at].kept = true;
+    // Near an end of a strip that scrolls, bring the tabs beyond it into reach.
+    const edge = this.px(28);
+    if (x < this.codeX + edge) this.tabScroll -= this.px(14);
+    else if (x > this.w - edge) this.tabScroll += this.px(14);
+    const boxes = this.tabBoxes();
+    const mid = x - this.dragOffset + boxes[at].w / 2;   // by the pointer, not by where the tab is drawn: at an end of the strip it is held back
+    let to = at;
+    while (to > 0 && mid < boxes[to - 1].x + boxes[to - 1].w / 2) to--;
+    while (to < boxes.length - 1 && mid > boxes[to + 1].x + boxes[to + 1].w / 2) to++;
+    if (to === at) return;
+    const [tab] = this.tabs.splice(at, 1);
+    this.tabs.splice(to, 0, tab);
+    this.tabAt = to;
+  }
+
   /** The button that closes a tab, inside its box. */
   private closeBox(b: Box): Box {
     const side = this.px(20);
@@ -1612,32 +1697,47 @@ export class App {
     B.rect(x0, 0, this.w - x0, H, C.strip);
     B.rect(x0, H - 1, this.w - x0, 1, C.line);
     const boxes = this.tabBoxes();
-    const ty = this.uiTop(0, H, FONT_UI);
+    let carried = -1;
     for (let i = 0; i < boxes.length; i++) {
       const b = boxes[i];
       if (b.x + b.w <= x0 || b.x >= this.w) continue;
-      const t = this.tabs[i];
-      const on = i === this.tabAt, hot = i === this.hoverTab && !this.drag;
-      // The strip scrolls under the tree: what is left of it is cut off there.
-      const left = Math.max(b.x, x0), right = b.x + b.w;
-      if (on) {
-        B.rect(left, 0, right - left, H, C.bar);
-        B.rect(left, 0, right - left, this.px(2), C.accent);
-      } else if (hot) B.rect(left, 0, right - left, H - 1, C.hover, 0.06);
-      if (right - 1 >= x0) B.rect(right - 1, on ? 0 : this.px(10), 1, on ? H : H - this.px(20), C.line);
-      const look = iconFor(t.doc.name, false, false);
-      const ix = b.x + this.px(12);
-      if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), tone(look.color), on || hot ? 1 : 0.7);
-      const c = this.closeBox(b);
-      const closing = on || hot;
-      // A tab that is not kept has its name set back, as it is about to be replaced.
-      const color = on ? (t.kept ? C.bright : C.hover) : t.kept ? C.dim : C.faint;
-      const tx = ix + icon + this.px(8);
-      if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, (closing ? c.x : right - this.px(8)) - this.px(10));
-      if (closing && c.x >= x0) {
-        if (hot && this.hoverClose) B.rect(c.x, c.y, c.w, c.h, C.hover, 0.16, this.px(5));
-        B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
-      }
+      if (this.carrying && i === this.tabAt) carried = i;   // its place stays empty; the tab itself is drawn last
+      else this.drawTab(B, i, b);
+    }
+    if (carried >= 0) {
+      // Above the strip's text, so on the layer over it.
+      const b = boxes[carried];
+      const x = this.carriedX(b.w);
+      this.over.rect(x - 1, 0, 1, H, C.line);
+      this.drawTab(this.over, carried, { x, y: 0, w: b.w, h: H });
+    }
+  }
+
+  private drawTab(B: Layer, i: number, b: Box): void {
+    const x0 = this.codeX, H = this.tabH;
+    const icon = this.atlas.iconSize;
+    const ty = this.uiTop(0, H, FONT_UI);
+    const t = this.tabs[i];
+    const on = i === this.tabAt, hot = i === this.hoverTab && !this.drag;
+    // The strip scrolls under the tree: what is left of it is cut off there.
+    const left = Math.max(b.x, x0), right = b.x + b.w;
+    if (on) {
+      B.rect(left, 0, right - left, H, C.bar);
+      B.rect(left, 0, right - left, this.px(2), C.accent);
+    } else if (hot) B.rect(left, 0, right - left, H - 1, C.hover, 0.06);
+    if (right - 1 >= x0) B.rect(right - 1, on ? 0 : this.px(10), 1, on ? H : H - this.px(20), C.line);
+    const look = iconFor(t.doc.name, false, false);
+    const ix = b.x + this.px(12);
+    if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), tone(look.color), on || hot ? 1 : 0.7);
+    const c = this.closeBox(b);
+    const closing = on || hot;
+    // A tab that is not kept has its name set back, as it is about to be replaced.
+    const color = on ? (t.kept ? C.bright : C.hover) : t.kept ? C.dim : C.faint;
+    const tx = ix + icon + this.px(8);
+    if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, (closing ? c.x : right - this.px(8)) - this.px(10));
+    if (closing && c.x >= x0) {
+      if (hot && this.hoverClose) B.rect(c.x, c.y, c.w, c.h, C.hover, 0.16, this.px(5));
+      B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
     }
   }
 
@@ -1884,8 +1984,8 @@ export class App {
       const count = this.findQuery ? `${this.matchIndex + 1}/${this.matches.length}` : '';
       const countW = count ? B.measure(FONT_UI, count) + this.px(10) : 0;
       const fy = this.uiTop(f.y, f.h, FONT_UI);
-      const end = B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, f.x + f.w - countW - this.px(8));
-      if (active) B.rect(end + 1, f.y + this.px(6), Math.max(1, this.px(1)), f.h - this.px(12), C.bright);
+      if (active && !this.palette) this.field(B, FONT_UI, this.findQuery, f.x + this.px(9), fy, f.x + f.w - countW - this.px(8), f.y + this.px(6), f.h - this.px(12));
+      else B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, f.x + f.w - countW - this.px(8));
       if (count) B.text(FONT_UI, count, f.x + f.w - countW, fy, this.matches.length ? C.dim : C.bad);
     }
 
@@ -1946,9 +2046,13 @@ export class App {
     }
 
     if (kind === POINTER_UP) {
+      const tab = this.drag === 'tab';
       this.drag = null;
+      this.carrying = false;
+      if (tab) this.hoverTabAt(x, y);
       return;
     }
+    if (kind === POINTER_DOWN && this.drag === 'tab') return;   // another button while a tab is in hand
 
     // Control with the main button is the secondary button.
     const second = button === 1 || (button === 0 && (mods & MOD_CTRL) !== 0);
@@ -1983,6 +2087,7 @@ export class App {
 
     if (kind === POINTER_MOVE && this.drag) {
       if (this.drag === 'divider') this.sideW = x;
+      else if (this.drag === 'tab') this.carryTab(x);
       else if (this.drag === 'treeBar') {
         const view = this.treeViewH(), content = this.treeContentH();
         const bar = this.treeBar();
@@ -2033,6 +2138,14 @@ export class App {
     if (tab.index >= 0) {
       if (clicks >= 2) this.tabs[tab.index].kept = true;
       this.switchTab(tab.index);
+      // The tab is in hand until the button comes up; moved far enough, it is carried along the strip.
+      const box = this.tabBoxes()[this.tabAt];
+      if (box && this.tabs.length > 1) {
+        this.drag = 'tab';
+        this.dragOffset = x - box.x;
+        this.dragFrom = x;
+        this.carrying = false;
+      }
       return;
     }
     if (!this.tree.root) {
