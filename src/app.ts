@@ -255,6 +255,9 @@ export class App {
   private pairB: Pos | null = null;
   private pairAt: Pos | null = null;
   private pairDoc: Document | null = null;
+  /** Cells before each of the two on its line, once counted (-1 before that), and the cell width they hold for. */
+  private pairCells: number[] = [-1, -1];
+  private pairCellW = 0;
   /** Where the view was when the go-to-line field opened, to return to on Escape. */
   private lineFrom = 0;   // as top() gives it
   private lineFromX = 0;
@@ -750,9 +753,29 @@ export class App {
     return Document.open(path, (p) => this.host.readImage(p));
   }
 
+  private dropPair(): void {
+    this.pairA = this.pairB = this.pairAt = null;
+    this.pairDoc = null;
+    this.pairCells = [-1, -1];
+  }
+
+  /** The mark on one of the two brackets. A line that is not folded can be very long: its cells are counted once. */
+  private markBracket(which: number, p: Pos, line: string, rows: Rows, r0: number, r1: number, y0: number, originX: number): void {
+    if (rows.starts.length > 1) {
+      this.band(line, rows, p.col, p.col + 1, false, r0, r1, y0, originX, 1, C.accent, 0.4, this.px(3));
+      return;
+    }
+    if (this.pairCellW !== this.cell) {
+      this.pairCells = [-1, -1];
+      this.pairCellW = this.cell;
+    }
+    if (this.pairCells[which] < 0) this.pairCells[which] = this.cellsTo(line, p.col);
+    this.codeL.rect(originX + this.pairCells[which] * this.cell, y0 + 1, this.cell, this.lineH - 2, C.accent, 0.4, this.px(3));
+  }
+
   /** Put the shown tab's view away with it. */
   private stash(): void {
-    this.pairA = this.pairB = null;   // the mark of a bracket does not outlast leaving the file
+    this.dropPair();   // the mark of a bracket does not outlast leaving the file
     const t = this.tabs[this.tabAt];
     if (!t) return;
     t.scrollX = this.scrollX;
@@ -2393,13 +2416,14 @@ export class App {
 
   /**
    * The character index at x within row `r` of a line's rows: the gap between characters that is nearest, or
-   * with `on` the character that x is on, -1 past the last one of the row.
+   * with `on` the character that x is on: -1 when x is before the first one of the row, -2 past the last.
    */
   private xToCol(line: string, rows: Rows, r: number, x: number, on = false): number {
     const cellW = this.cell;
     const end = r + 1 < rows.starts.length ? rows.starts[r + 1] : line.length;
     const base = rows.cells[r] - (r > 0 ? rows.indent : 0);
     let cells = rows.cells[r];
+    if (on && x < (cells - base) * cellW) return -1;
     for (let k = rows.starts[r]; k < end; k++) {
       let cp = line.charCodeAt(k);
       let width: number;
@@ -2413,7 +2437,7 @@ export class App {
       cells += width;
       k += extra;
     }
-    return on ? -1 : end;
+    return on ? -2 : end;
   }
 
   /**
@@ -2536,8 +2560,8 @@ export class App {
         }
 
         if (pa && pb) {
-          if (i === pa.line) this.band(line, rows, pa.col, pa.col + 1, false, r0, r1, y0, originX, 1, C.accent, 0.4, this.px(3));
-          if (i === pb.line) this.band(line, rows, pb.col, pb.col + 1, false, r0, r1, y0, originX, 1, C.accent, 0.4, this.px(3));
+          if (i === pa.line) this.markBracket(0, pa, line, rows, r0, r1, y0, originX);
+          if (i === pb.line) this.markBracket(1, pb, line, rows, r0, r1, y0, originX);
         }
 
         for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
@@ -2659,8 +2683,10 @@ export class App {
   private posAt(x: number, y: number, on = false): Pos {
     const doc = this.doc!;
     const map = this.map;
-    const row = Math.max(0, Math.min(map.rows - 1, Math.floor((y - this.codeTop + this.scrollY) / this.lineH)));
+    const under = Math.floor((y - this.codeTop + this.scrollY) / this.lineH);
+    const row = Math.max(0, Math.min(map.rows - 1, under));
     const line = map.lineAt(row);
+    if (on && under !== row) return { line, col: -1 };   // below the last line there is no character
     const rows = map.rowsIn(line);
     const r = Math.max(0, Math.min(rows.starts.length - 1, row - map.firstRow(line)));
     const tx = x - (this.codeX + this.gutterW + this.px(4)) + this.scrollX;
@@ -2860,16 +2886,17 @@ export class App {
       const doc = this.doc!;
       const p = this.posAt(x, y);
       const on = this.posAt(x, y, true).col;   // the character under the pointer, which is what a press is on
-      this.pairA = this.pairB = null;
+      this.dropPair();
       if (clicks >= 3) {
         this.selA = { line: p.line, col: 0 };
         this.selB = p.line + 1 < doc.lines.length ? { line: p.line + 1, col: 0 } : { line: p.line, col: doc.lines[p.line].length };
       } else if (clicks === 2) {
         const line = doc.lines[p.line];
         const word = isWordCode;
-        let a = Math.min(on >= 0 ? on : p.col, Math.max(0, line.length - 1)), b = a;
+        // Past the end of a row it is the row's last character; before its start, the first.
+        let a = Math.max(0, Math.min(on >= 0 ? on : on === -2 ? p.col - 1 : p.col, line.length - 1)), b = a;
         // A bracket takes all that it holds, up to and with the one that goes with it.
-        const other = partnerOf(doc, p.line, a);
+        const other = on >= 0 ? partnerOf(doc, p.line, on) : null;
         if (line.length > 0 && word(line.charCodeAt(a))) {
           while (a > 0 && word(line.charCodeAt(a - 1))) a--;
           while (b < line.length && word(line.charCodeAt(b))) b++;

@@ -73,7 +73,7 @@ const LANGS: Record<string, Language> = {
     co: 'True False None',
   }),
   rs: lang('Rust', 'code', {
-    line: ['//'], block: C_BLOCK, quotes: '"',
+    line: ['//'], block: C_BLOCK, quotes: '"\'',
     kw: 'as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait type unsafe use where while macro_rules',
     ty: 'bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize String Vec Option Result Box Rc Arc',
     co: 'true false None Some Ok Err',
