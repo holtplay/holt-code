@@ -197,6 +197,69 @@ function isDigit(c: number): boolean {
   return c >= 48 && c <= 57;
 }
 
+/**
+ * Past the backtick that ends the template whose text is at `from`; 0 when the line ends first.
+ * A template inside `${ }` is part of it.
+ */
+function templateEnd(s: string, from: number): number {
+  for (let k = from; k < s.length; k++) {
+    const c = s.charCodeAt(k);
+    if (c === 92) k++;
+    else if (c === 96) return k + 1;
+    else if (c === 36 && s.charCodeAt(k + 1) === 123) {
+      let depth = 1;
+      k += 2;
+      for (; k < s.length && depth > 0; k++) {
+        const d = s.charCodeAt(k);
+        if (d === 123) depth++;
+        else if (d === 125) depth--;
+        else if (d === 34 || d === 39) k = scanQuoted(s, k + 1, d) - 1;
+        else if (d === 47 && regexEnd(s, k) > 0) k = regexEnd(s, k) - 1;
+        else if (d === 96) {
+          const e = templateEnd(s, k + 1);
+          if (e === 0) return 0;
+          k = e - 1;
+        }
+      }
+      if (depth > 0) return 0;
+      k--;
+    }
+  }
+  return 0;
+}
+
+const BEFORE_REGEX = words('return typeof case in of delete void throw new yield await else do');
+
+/**
+ * Where the regular expression that starts with the slash at `i` ends; 0 when the slash divides.
+ * It starts one where a value may start: after an operator, an opening bracket or a word like `return`.
+ */
+function regexEnd(s: string, i: number): number {
+  let p = i - 1;
+  while (p >= 0 && (s.charCodeAt(p) === 32 || s.charCodeAt(p) === 9)) p--;
+  if (p < 0) return 0;
+  const before = s.charCodeAt(p);
+  if (isWord(before)) {
+    let b = p;
+    while (b > 0 && isWord(s.charCodeAt(b - 1))) b--;
+    if (!BEFORE_REGEX.has(s.slice(b, p + 1))) return 0;
+  } else if ('(,=:[!&|?{};+-*%~^'.indexOf(s[p]) < 0 && !(before === 62 && s.charCodeAt(p - 1) === 61)) return 0;
+  let inClass = false;
+  for (let k = i + 1; k < s.length; k++) {
+    const c = s.charCodeAt(k);
+    if (c === 92) k++;
+    else if (c === 91) inClass = true;
+    else if (c === 93) inClass = false;
+    else if (c === 47 && !inClass) {
+      if (k === i + 1) return 0;
+      k++;
+      while (k < s.length && isWord(s.charCodeAt(k))) k++;
+      return k;
+    }
+  }
+  return 0;
+}
+
 // State carried between lines: 0 normal, 1..n inside block comment n-1, 100+k inside multi-line string k,
 // 200 inside a Markdown code fence, 300 inside an HTML tag.
 const ST_MULTI = 100;
@@ -322,7 +385,7 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
   // Finish what the previous line left open.
   if (state >= ST_MULTI && state < ST_FENCE) {
     const delim = lang.multi[state - ST_MULTI];
-    const end = s.indexOf(delim);
+    const end = lang === JS ? templateEnd(s, 0) - 1 : s.indexOf(delim);
     if (end < 0) return { tokens: n > 0 ? [n, T_STRING] : [], state };
     i = end + delim.length;
     out.push(i, T_STRING);
@@ -374,7 +437,8 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
       const delim = lang.multi[m];
       if (s.startsWith(delim, i)) {
         let end = i + delim.length;
-        for (;;) {
+        if (lang === JS) end = templateEnd(s, end) - 1;
+        else for (;;) {
           end = s.indexOf(delim, end);
           if (end < 0 || delim.length > 1 || s.charCodeAt(end - 1) !== 92) break;
           end++;
@@ -403,6 +467,15 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
       out.push(e, kind);
       i = e;
       continue;
+    }
+
+    if (c === 47 && lang === JS) {
+      const e = regexEnd(s, i);
+      if (e > 0) {
+        out.push(e, T_STRING);
+        i = e;
+        continue;
+      }
     }
 
     if (isDigit(c) || (c === 46 && isDigit(s.charCodeAt(i + 1)))) {
