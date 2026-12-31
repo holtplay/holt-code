@@ -42,7 +42,7 @@ shot light-symbols "$ROOT/src/files.ts" --do look=light --do command=27 --do key
 shot page-symbols "$ROOT/README.md" --do preview=1 --do command=27 --do key=ArrowDown --do key=ArrowDown
 shot light-word-echo "$ROOT/src/app.ts" --do look=light --do dblclick=700,241
 shot pair "$ROOT/src/app.ts" --do click=790,361
-shot light-pair "$ROOT/src/app.ts" --do look=light --do click=838,921
+shot light-pair "$ROOT/src/app.ts" --do look=light --do click=838,961
 shot binary "$ROOT/build/holt-code"
 shot wrap "$ROOT/AGENTS.md" --do command=22
 shot wrap-code "$ROOT/scripts/snapshots.sh" --do command=22 --do wheel=0,600 --do down=900,500 --do move=1700,700 --do up=1700,700
