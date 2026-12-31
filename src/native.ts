@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -183,6 +183,7 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'type') { for (const ch of v) app.key(ch === ' ' ? 'Space' : ch, 0); }
     else if (k === 'drop') app.setDropping(v === '1');
     else if (k === 'command') app.command(a);
+    else if (k === 'wait') { for (let i = 0; i < a; i++) tick(); }
     tick();
   }
   tick();
@@ -214,6 +215,11 @@ function run(startPath: string): void {
       { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭', key: 'w', id: CMD_CLOSE }] },
       { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
         null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
+        null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
+      ] },
+      { title: '前往', items: [
+        { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE },
+        null, { title: '后退', key: '[', id: CMD_BACK }, { title: '前进', key: ']', id: CMD_FORWARD },
       ] },
       { title: '显示', items: [
         { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },

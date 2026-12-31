@@ -1,8 +1,8 @@
 // Holt Code: a read-only code viewer. Every pixel in the window is laid out here and drawn by @holtjs/stage.
 
 import type { Scene } from '@holtjs/stage';
-import { Document, FileTree, isDirectory, parentOf, type TreeNode } from './files.ts';
-import { ICON_CHEVRON, ICON_FOLDER, ICON_FOLDER_OPEN, iconFor } from './icons.ts';
+import { Document, FileTree, ProjectFiles, isDirectory, matchScore, parentOf, searchFile, stampOf, type Hit, type TreeNode } from './files.ts';
+import { ICON_CHEVRON, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
@@ -42,6 +42,10 @@ export const CMD_FIND = 7;
 export const CMD_FIND_NEXT = 8;
 export const CMD_FIND_PREVIOUS = 9;
 export const CMD_SWITCH_PROJECT = 13;
+export const CMD_BACK = 14;
+export const CMD_FORWARD = 15;
+export const CMD_GO_TO_FILE = 16;
+export const CMD_SEARCH = 17;
 
 const C = {
   side: 0x161b22,
@@ -83,6 +87,19 @@ interface Pos { line: number; col: number }
 
 interface Box { x: number; y: number; w: number; h: number }
 
+/** A key press as an edit of a line of text: the new text, or null when the key is not one that types. */
+function typed(text: string, key: string): string | null {
+  if (key === 'Backspace') {
+    const last = text.charCodeAt(text.length - 1);
+    return text.slice(0, text.length > 1 && last >= 0xdc00 && last < 0xe000 ? -2 : -1);
+  }
+  const ch = key === 'Space' ? ' ' : key;
+  return [...ch].length === 1 && ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127 ? text + ch : null;
+}
+
+const HITS_MAX = 300;
+const PALETTE_ROWS = 12;
+
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select';
 
 export class App {
@@ -118,6 +135,21 @@ export class App {
   /** Highlighted row of the list on the welcome screen or in the switcher; -1 for none. */
   private pick = -1;
   private hoverHead = false;
+
+  /** The panel for going to a file by name ('files') or searching every file ('search'). */
+  private palette: null | 'files' | 'search' = null;
+  private query = '';
+  private hits: Hit[] = [];
+  private hitPick = 0;
+  private hitScroll = 0;
+  private index: ProjectFiles | null = null;
+  /** How many files of the index the search has read. */
+  private scanned = 0;
+
+  /** Files that were shown, for going back and forward. A soft entry came from walking the tree with the arrow keys. */
+  private history: { path: string; scrollY: number; soft: boolean }[] = [];
+  private historyAt = -1;
+  private checkedAt = 0;
 
   private findOpen = false;
   private findQuery = '';
@@ -193,10 +225,14 @@ export class App {
     let clean = path;
     while (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1);
     this.switcher = false;
+    this.palette = null;
     this.pick = -1;
     this.hoverHead = false;
     if (isDirectory(clean)) {
       this.tree.open(clean);
+      this.history = [];
+      this.historyAt = -1;
+      this.index = null;
       this.host.opened(clean);
       this.recents = this.host.recent();
       this.doc = null;
@@ -218,6 +254,9 @@ export class App {
     if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) {
       this.tree.open(folder);
       this.treeScroll = 0;
+      this.history = [];
+      this.historyAt = -1;
+      this.index = null;
       this.host.opened(folder);
       this.recents = this.host.recent();
     }
@@ -229,7 +268,19 @@ export class App {
     }
   }
 
-  private openFile(path: string): void {
+  /** Show a file. `visit` says how it enters the history: 0 as a new entry, 1 as a soft one, 2 not at all. */
+  private openFile(path: string, visit = 0): void {
+    const now = this.history[this.historyAt];
+    if (now && this.doc && visit !== 2) now.scrollY = this.scrollY;
+    if (visit !== 2 && !(now && now.path === path)) {
+      this.history.length = this.historyAt + 1;
+      if (visit === 1 && now && now.soft) { now.path = path; now.scrollY = 0; }
+      else {
+        this.history.push({ path, scrollY: 0, soft: visit === 1 });
+        if (this.history.length > 100) this.history.shift();
+        this.historyAt = this.history.length - 1;
+      }
+    }
     this.doc = Document.open(path, (p) => this.host.readImage(p));
     this.pictureZoom = 1;
     this.scrollX = 0;
@@ -238,6 +289,53 @@ export class App {
     this.updateTitle();
     if (!this.doc.isText) this.closeFind();
     else this.search(false);
+  }
+
+  private showInTree(path: string): void {
+    const row = this.tree.reveal(path);
+    if (row >= 0) {
+      this.treeCursor = row;
+      this.revealTreeRow(row);
+    }
+  }
+
+  /** Back (-1) or forward (1) through the files that were shown, to where each was left. */
+  private travel(dir: number): void {
+    const to = this.history[this.historyAt + dir];
+    if (!to) return;
+    const now = this.history[this.historyAt];
+    if (now && this.doc) now.scrollY = this.scrollY;
+    this.historyAt += dir;
+    const y = to.scrollY;
+    this.openFile(to.path, 2);
+    this.layout();
+    this.scrollY = y;
+    this.clampScroll();
+    this.showInTree(to.path);
+  }
+
+  /** Once a second: show what is on disk now, when the open file or a listed folder changed. */
+  private watch(): void {
+    const t = Date.now();
+    if (t - this.checkedAt < 1000) return;
+    this.checkedAt = t;
+    const at = this.tree.rows[this.treeCursor];
+    if (this.tree.refresh()) {
+      this.treeCursor = at ? this.tree.rows.findIndex((r) => r.path === at.path) : -1;
+      this.hoverRow = -1;
+    }
+    const doc = this.doc;
+    if (!doc) return;
+    const stamp = stampOf(doc.path);
+    if (stamp === '' || stamp === doc.stamp) return;   // a file that is gone stays as it was read
+    const x = this.scrollX, y = this.scrollY;
+    this.doc = Document.open(doc.path, (p) => this.host.readImage(p));
+    this.selA = this.selB = null;
+    this.search(false);
+    this.layout();
+    this.scrollX = x;
+    this.scrollY = y;
+    this.clampScroll();
   }
 
   /** Files are being dragged over the window (true) or have left it (false). */
@@ -376,6 +474,8 @@ export class App {
   // ---- drawing -------------------------------------------------------------------------------------------------
 
   draw(): void {
+    this.watch();
+    this.work();
     this.layout();
     const { w, h } = this;
     this.side.begin(0, 0, this.codeX, h);
@@ -393,6 +493,7 @@ export class App {
     }
 
     if (this.switcher) this.drawSwitcher();
+    if (this.palette) this.drawPalette();
 
     if (this.dropping) {
       const t = this.px(3);
@@ -518,6 +619,7 @@ export class App {
   }
 
   private openSwitcher(): void {
+    this.palette = null;
     this.recents = this.host.recent();
     this.switcher = true;
     this.pick = -1;
@@ -545,6 +647,183 @@ export class App {
     this.hoverRow = this.rowAt(this.mx, this.my);
     this.hoverHead = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.headBox(), this.mx, this.my);
     this.host.setCursor(this.hoverHead ? 1 : 0);
+  }
+
+  // ---- going to a file by name, searching the project --------------------------------------------------------------
+
+  private openPalette(mode: 'files' | 'search'): void {
+    const root = this.tree.root;
+    if (!root) return;
+    this.closeSwitcher();
+    const picked = mode === 'search' ? this.selectedText() : '';
+    if (picked && !picked.includes('\n')) this.query = picked;
+    else if (!this.palette) this.query = '';   // changing from one kind to the other keeps what was typed
+    this.palette = mode;
+    this.index = new ProjectFiles(root.path);   // listed again every time: files come and go
+    this.requery();
+  }
+
+  /** The query changed: start the list over. */
+  private requery(): void {
+    this.hits = [];
+    this.hitPick = 0;
+    this.hitScroll = 0;
+    this.scanned = 0;
+    if (this.palette === 'files') this.rank();
+  }
+
+  /** The files whose names fit the query, best first; with no query, the files shown before this one. */
+  private rank(): void {
+    const root = this.tree.root;
+    if (!root || !this.index) return;
+    const q = this.query.toLowerCase();
+    const file = (path: string): Hit => ({ path, line: -1, col: 0, text: '', at: 0 });
+    if (q.length === 0) {
+      const seen = new Set<string>([this.doc ? this.doc.path : '']);
+      const out: Hit[] = [];
+      for (let i = this.history.length - 1; i >= 0; i--) {
+        const p = this.history[i].path;
+        if (seen.has(p) || !p.startsWith(root.path + '/')) continue;
+        seen.add(p);
+        out.push(file(p.slice(root.path.length + 1)));
+      }
+      this.hits = out;
+      return;
+    }
+    const scored: { path: string; score: number }[] = [];
+    for (const path of this.index.files) {
+      const score = matchScore(path.toLowerCase(), q);
+      if (score >= 0) scored.push({ path, score });
+    }
+    scored.sort((a, b) => b.score - a.score || (a.path < b.path ? -1 : 1));
+    this.hits = scored.slice(0, 60).map((s) => file(s.path));
+    this.hitPick = Math.min(this.hitPick, Math.max(0, this.hits.length - 1));
+    this.keepHitInView();
+  }
+
+  private searching(): boolean {
+    return this.palette === 'search' && !!this.index && this.query.length >= 2 && this.hits.length < HITS_MAX
+      && !(this.index.done && this.scanned >= this.index.files.length);
+  }
+
+  /** A few milliseconds of the palette's background work per frame: listing the project, then reading it. */
+  private work(): void {
+    const index = this.index;
+    if (!this.palette || !index) return;
+    const deadline = Date.now() + 6;
+    if (!index.done) {
+      index.step(deadline);
+      if (this.palette === 'files') this.rank();
+    }
+    const q = this.query.toLowerCase();
+    while (this.searching() && this.scanned < index.files.length && Date.now() < deadline) {
+      for (const hit of searchFile(index.root, index.files[this.scanned++], q, 20)) this.hits.push(hit);
+    }
+  }
+
+  private paletteBox(): Box & { inputH: number; rowH: number; pad: number; shown: number } {
+    const w = Math.min(this.px(720), this.w - this.px(48));
+    const inputH = this.px(46), rowH = this.px(30), pad = this.px(6);
+    const shown = Math.min(PALETTE_ROWS, this.hits.length);
+    return {
+      x: Math.round((this.w - w) / 2), y: Math.min(this.px(90), Math.round(this.h * 0.12)),
+      w, h: inputH + (shown > 0 ? shown * rowH + pad * 2 : 0), inputH, rowH, pad, shown,
+    };
+  }
+
+  private hitAt(x: number, y: number): number {
+    const b = this.paletteBox();
+    const yy = y - b.y - b.inputH - b.pad;
+    if (x < b.x || x >= b.x + b.w || yy < 0 || yy >= b.shown * b.rowH) return -1;
+    return this.hitScroll + Math.floor(yy / b.rowH);
+  }
+
+  private keepHitInView(): void {
+    const most = Math.max(0, this.hits.length - PALETTE_ROWS);
+    if (this.hitPick < this.hitScroll) this.hitScroll = this.hitPick;
+    else if (this.hitPick >= this.hitScroll + PALETTE_ROWS) this.hitScroll = this.hitPick - PALETTE_ROWS + 1;
+    this.hitScroll = Math.max(0, Math.min(most, this.hitScroll));
+  }
+
+  private drawPalette(): void {
+    const L = this.over;
+    const b = this.paletteBox();
+    const search = this.palette === 'search';
+    const icon = this.atlas.iconSize;
+    L.rect(0, 0, this.w, this.h, 0x000000, 0.3);
+    L.rect(b.x - 1, b.y - 1, b.w + 2, b.h + 2, C.panelEdge, 1, this.px(11));
+    L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
+
+    const ty = this.uiTop(b.y, b.inputH, FONT_UI);
+    const count = search && this.query.length >= 2 ? `${this.hits.length}${this.hits.length >= HITS_MAX ? '+' : ''}` : '';
+    const countW = count ? L.measure(FONT_UI, count) + this.px(16) : 0;
+    L.icon(search ? ICON_SEARCH : ICON_FILE, b.x + this.px(14), b.y + Math.round((b.inputH - icon) / 2), C.dim);
+    const end = L.text(FONT_UI, this.query, b.x + this.px(42), ty, C.bright, 1, b.x + b.w - countW - this.px(16));
+    L.rect(end + 1, b.y + this.px(13), Math.max(1, this.px(1)), b.inputH - this.px(26), C.bright);
+    if (count) L.text(FONT_UI, count, b.x + b.w - countW, ty, this.hits.length || this.searching() ? C.dim : 0xf85149);
+    if (b.shown > 0) L.rect(b.x, b.y + b.inputH - 1, b.w, 1, C.panelEdge);
+    if (this.searching() && this.index) {
+      // How much of the project has been read so far.
+      const part = this.index.done ? this.scanned / Math.max(1, this.index.files.length) : 0;
+      L.rect(b.x + this.px(10), b.y + b.inputH - 1, Math.round((b.w - this.px(20)) * Math.max(0.03, part)), Math.max(1, this.px(1.5)), C.accent);
+    }
+
+    const x = b.x + b.pad, w = b.w - b.pad * 2;
+    const right = x + w - this.px(12);
+    const qn = this.query.length;
+    for (let i = 0; i < b.shown; i++) {
+      const hit = this.hits[this.hitScroll + i];
+      if (!hit) break;
+      const y = b.y + b.inputH + b.pad + i * b.rowH;
+      if (this.hitScroll + i === this.hitPick) L.rect(x, y + 1, w, b.rowH - 2, C.accent, 0.22, this.px(6));
+      const slash = hit.path.lastIndexOf('/');
+      const name = hit.path.slice(slash + 1);
+      const look = iconFor(name, false, false);
+      const uy = this.uiTop(y, b.rowH, FONT_UI);
+      L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), look.color);
+      if (hit.line < 0) {
+        const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.bright, 1, right);
+        if (slash > 0) L.text(FONT_UI, hit.path.slice(0, slash), nameEnd + this.px(10), uy, C.faint, 1, right);
+      } else {
+        const textX = x + this.px(250);
+        const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.text, 1, textX - this.px(60));
+        L.text(FONT_UI, `:${hit.line + 1}`, nameEnd, uy, C.faint, 1, textX - this.px(24));
+        const cy = this.uiTop(y, b.rowH, FONT_CODE);
+        const mx = textX + L.measure(FONT_CODE, hit.text.slice(0, hit.at));
+        const mw = L.measure(FONT_CODE, hit.text.slice(hit.at, hit.at + qn));
+        if (mx + mw <= right) L.rect(mx, y + this.px(5), mw, b.rowH - this.px(10), C.match, 0.3, this.px(3));
+        L.text(FONT_CODE, hit.text, textX, cy, C.dim, 1, right);
+      }
+    }
+    if (this.hits.length > b.shown && b.shown > 0) {
+      const track = b.shown * b.rowH;
+      const bh = Math.max(this.px(20), Math.round((track * b.shown) / this.hits.length));
+      const by = b.y + b.inputH + b.pad + Math.round(((track - bh) * this.hitScroll) / (this.hits.length - b.shown));
+      L.rect(b.x + b.w - this.px(5), by, this.px(3), bh, C.hover, 0.3, this.px(2));
+    }
+  }
+
+  /** Go to a row of the palette: the file, and for a search hit the line, with the word marked as find marks it. */
+  private take(index: number): void {
+    const hit = this.hits[index];
+    const root = this.tree.root;
+    const search = this.palette === 'search';
+    const q = this.query;
+    if (!hit || !root) return;
+    this.palette = null;
+    this.openPath(root.path + '/' + hit.path);
+    if (!search || !this.doc || !this.doc.isText) return;
+    this.findQuery = q;
+    this.findOpen = true;
+    this.focus = 'code';
+    this.search(false);
+    const at = this.matches.findIndex((m) => m.line === hit.line && m.col === hit.col);
+    if (at >= 0) this.showMatch(at);
+    else {
+      this.layout();
+      this.scrollY = hit.line * this.lineH - Math.round(this.codeViewH() / 3);
+      this.clampScroll();
+    }
   }
 
   private drawEmpty(): void {
@@ -837,6 +1116,16 @@ export class App {
       return;
     }
 
+    if (this.palette) {
+      const at = this.hitAt(x, y);
+      if (kind === POINTER_MOVE) this.host.setCursor(at >= 0 ? 1 : 0);
+      else if (button === 0) {
+        if (at >= 0) this.take(at);
+        else if (!this.inRect(this.paletteBox(), x, y)) this.palette = null;
+      }
+      return;
+    }
+
     if (this.switcher) {
       // The panel takes every press: on a row it chooses, anywhere else it closes.
       const at = this.switcherRowAt(x, y);
@@ -943,8 +1232,32 @@ export class App {
     else this.openFile(n.path);
   }
 
+  private paletteKey(name: string): void {
+    if (name === 'Escape') this.palette = null;
+    else if (name === 'Enter') this.take(this.hitPick);
+    else if (name === 'ArrowDown' || name === 'ArrowUp') {
+      this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + (name === 'ArrowDown' ? 1 : -1)));
+      this.keepHitInView();
+    } else {
+      const next = typed(this.query, name);
+      if (next === null) return;
+      this.query = next;
+      this.requery();
+    }
+  }
+
   wheel(x: number, y: number, dx: number, dy: number): void {
     this.layout();
+    if (this.palette) {
+      if (this.hitAt(x, y) >= 0 && dy !== 0) {
+        this.hitScroll += dy > 0 ? 1 : -1;
+        this.keepHitInView();
+        const most = Math.max(0, this.hits.length - PALETTE_ROWS);
+        this.hitScroll = Math.max(0, Math.min(most, this.hitScroll));
+        this.hitPick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
+      }
+      return;
+    }
     if (this.switcher) return;
     if (this.tree.root && this.sideVisible && x < this.sideW) this.treeScroll += dy;
     else if (this.doc) {
@@ -965,6 +1278,7 @@ export class App {
       }
       return;
     }
+    if (this.palette) { this.paletteKey(name); return; }
     if (this.switcher || !this.tree.root) {
       const count = this.tree.root ? this.switcherBox().rows.length + 1 : this.welcome().rows.length;
       if (name === 'Escape') this.closeSwitcher();
@@ -978,15 +1292,10 @@ export class App {
       if (name === 'Escape') this.closeFind();
       else if (name === 'Enter') this.stepMatch((mods & MOD_SHIFT) !== 0 ? -1 : 1);
       else if (name === 'Tab') this.focus = 'code';
-      else if (name === 'Backspace') {
-        const q = this.findQuery;
-        const cut = q.length > 1 && q.charCodeAt(q.length - 1) >= 0xdc00 && q.charCodeAt(q.length - 1) < 0xe000 ? 2 : 1;
-        this.findQuery = q.slice(0, -cut);
-        this.search(true);
-      } else {
-        const ch = name === 'Space' ? ' ' : name;
-        if ([...ch].length === 1 && ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127) {
-          this.findQuery += ch;
+      else {
+        const next = typed(this.findQuery, name);
+        if (next !== null) {
+          this.findQuery = next;
           this.search(true);
         }
       }
@@ -1015,7 +1324,7 @@ export class App {
       if (next !== cur && next >= 0) {
         this.treeCursor = next;
         const n = this.tree.rows[next];
-        if (n && !n.dir) this.openFile(n.path);
+        if (n && !n.dir) this.openFile(n.path, 1);
         this.revealTreeRow(next);
       }
       return;
@@ -1041,7 +1350,17 @@ export class App {
       else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }
       return;
     }
-    if (this.switcher) return;
+    if (id === CMD_GO_TO_FILE || id === CMD_SEARCH) {
+      const mode = id === CMD_SEARCH ? 'search' : 'files';
+      if (this.palette === mode) this.palette = null;
+      else this.openPalette(mode);
+      return;
+    }
+    if (this.switcher || this.palette) return;
+    if (id === CMD_BACK || id === CMD_FORWARD) {
+      this.travel(id === CMD_BACK ? -1 : 1);
+      return;
+    }
     if ((id === CMD_ZOOM_IN || id === CMD_ZOOM_OUT || id === CMD_ZOOM_RESET) && this.doc && this.doc.picture) {
       if (id === CMD_ZOOM_IN) this.pictureZoom = Math.min(32, this.pictureZoom * 1.25);
       else if (id === CMD_ZOOM_OUT) this.pictureZoom = Math.max(0.05, this.pictureZoom / 1.25);

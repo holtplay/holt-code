@@ -6,6 +6,7 @@ export const ICON_FILE = 3;
 export const ICON_TEXT = 4;
 export const ICON_IMAGE = 5;
 export const ICON_CHEVRON = 6;
+export const ICON_SEARCH = 7;
 
 // Shapes are described on a 16 x 16 grid as signed distances (negative inside).
 function box(u: number, v: number, x: number, y: number, w: number, h: number, r: number): number {
@@ -50,6 +51,9 @@ function shade(kind: number, u: number, v: number, k: number): number {
   }
   if (kind === ICON_CHEVRON) {
     return fill(Math.min(segment(u, v, 5.2, 6.6, 8, 9.4), segment(u, v, 8, 9.4, 10.8, 6.6)) - 0.7);
+  }
+  if (kind === ICON_SEARCH) {
+    return Math.max(fill(Math.abs(Math.hypot(u - 7, v - 7) - 4) - 0.7), fill(segment(u, v, 10.2, 10.2, 13.4, 13.4) - 0.8));
   }
   return 0;
 }
