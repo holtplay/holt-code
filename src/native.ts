@@ -107,13 +107,16 @@ function session(folder: string): string {
   } catch { return ''; }
 }
 let sessionSaved = '';
-/** Write the window's tabs down when they are not what was written last. */
-function saveSession(): void {
+/**
+ * Write the window's tabs down. The regular check writes only what is not what this window wrote last; `always`
+ * is for the moments that count (closing, leaving the folder), when another window may have written since.
+ */
+function saveSession(always = false): void {
   if (!persist || !app) return;
   const folder = app.sessionFolder;
   if (!folder || folder.includes('\n')) return;
   const text = folder + '\n' + app.session();
-  if (text === sessionSaved) return;
+  if (!always && text === sessionSaved) return;
   try {
     mkdirSync(sessionDir, { recursive: true });
     const file = sessionFile(folder);
@@ -142,6 +145,7 @@ const hostApp: HostApp = {
     child.on('error', () => { /* nothing to show it in */ });
     child.unref();
   },
+  leaving() { saveSession(true); },
   session,
   recent,
   opened,
@@ -296,7 +300,7 @@ function run(startPath: string): void {
     else if (e.type === 'key') app.key(keyName(e.key), e.mods);
     else if (e.type === 'menu') {
       if (e.id === CMD_OPEN) wantPick = true;
-      else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { saveSession(); w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
+      else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { saveSession(true); w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
       else if (e.id === CMD_NEW_WINDOW) openNewWindow();
       else app.command(e.id);
     }
@@ -306,7 +310,7 @@ function run(startPath: string): void {
       app.resize(e.width, e.height, e.scale);
     } else if (e.type === 'drop') app.setDropping(e.over);
     else if (e.type === 'open') { app.setDropping(false); openPath(e.path); }
-    else if (e.type === 'close') { saveSession(); w.close(); process.exit(0); }
+    else if (e.type === 'close') { saveSession(true); w.close(); process.exit(0); }
     if (wantPick) {
       wantPick = false;
       const p = pickPath();

@@ -22,6 +22,8 @@ export interface HostApp {
   opened(folder: string): void;
   /** Show a file or folder in the Finder. */
   reveal(path: string): void;
+  /** The window is about to show another folder: keep session() of this one now. */
+  leaving(): void;
   /** What session() gave when this folder was open last, or '' when nothing is remembered. */
   session(folder: string): string;
   /** The user's home folder, shown as ~ in paths. */
@@ -111,6 +113,8 @@ interface Tab {
   matchAt: number;
   /** What find was looking for then. */
   matchFor: string;
+  /** The file has not been read yet: `doc` holds only its path and name. */
+  unread?: boolean;
   kept: boolean;
 }
 
@@ -290,6 +294,7 @@ export class App {
     this.pick = -1;
     this.hoverHead = false;
     if (isDirectory(clean)) {
+      this.host.leaving();
       this.tree.open(clean);
       this.history = [];
       this.historyAt = -1;
@@ -314,6 +319,7 @@ export class App {
     }
     const folder = parentOf(clean);
     if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) {
+      this.host.leaving();
       this.tree.open(folder);
       this.dropTabs();
       this.treeScroll = 0;
@@ -322,6 +328,7 @@ export class App {
       this.index = null;
       this.host.opened(folder);
       this.recents = this.host.recent();
+      this.restore(this.host.session(folder));   // the file then joins the tabs the folder had
     }
     this.openFile(clean, 0, true);
     const row = this.tree.reveal(clean);
@@ -380,12 +387,15 @@ export class App {
    */
   session(): string {
     const lineH = this.lineH || 1;
-    const out: string[] = [String(this.tabAt)];
-    for (let i = 0; i < this.tabs.length; i++) {
+    const n = this.tabs.length;
+    const from = Math.max(0, Math.min(this.tabAt - (SESSION_TABS >> 1), n - SESSION_TABS));
+    const out: string[] = ['-1'];
+    for (let i = from; i < n && out.length <= SESSION_TABS; i++) {
       const t = this.tabs[i];
+      if (t.doc.path.includes('\n') || t.doc.path.includes('\t')) continue;   // such a name does not fit a line
+      if (i === this.tabAt) out[0] = String(out.length - 1);
       const y = i === this.tabAt ? this.scrollY : t.scrollY;
-      if (!t.doc.path.includes('\n') && !t.doc.path.includes('\t')) out.push(`${t.kept ? 1 : 0}\t${Math.round(y / lineH)}\t${t.doc.path}`);
-      else if (i < this.tabAt) out[0] = String(Number(out[0]) - 1);
+      out.push(`${t.kept ? 1 : 0}\t${Math.round(y / lineH)}\t${t.doc.path}`);
     }
     return out.join('\n');
   }
@@ -400,6 +410,7 @@ export class App {
     let at = -1;
     const tabs: Tab[] = [];
     for (let i = 1; i < lines.length && tabs.length < SESSION_TABS; i++) {
+      // Only the path is taken now: the file is read when its tab is first shown.
       const parts = lines[i].split('\t');
       if (parts.length !== 3) continue;
       const path = parts[2];
@@ -408,7 +419,10 @@ export class App {
       const kept = parts[0] !== '0' || tabs.some((t) => !t.kept);
       const top = Math.max(0, Number(parts[1]) || 0);
       if (i - 1 === want) at = tabs.length;
-      tabs.push({ doc: this.read(path), scrollX: 0, scrollY: top * this.lineH, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept });
+      const doc = new Document();
+      doc.path = path;
+      doc.name = path.slice(path.lastIndexOf('/') + 1);
+      tabs.push({ doc, unread: true, scrollX: 0, scrollY: top * this.lineH, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept });
     }
     if (tabs.length === 0) return false;
     this.tabs = tabs;
@@ -442,8 +456,6 @@ export class App {
       items.push({ label: '', id: 0 }, ...about);
     } else if (row >= 0) {
       path = this.tree.rows[row].path;
-      this.treeCursor = row;
-      this.focus = 'tree';
       items = about;
     } else if (this.doc && x >= this.codeX && y >= this.tabH) {
       path = this.doc.path;
@@ -477,10 +489,11 @@ export class App {
     }
     w = Math.ceil(w) + this.px(48) + pad * 2;
     const edge = this.px(6);
-    return {
-      x: Math.max(edge, Math.min(m.x, this.w - w - edge)), y: Math.max(edge, Math.min(m.y, this.h - h - edge)),
-      w, h, rowH, gapH, pad,
-    };
+    // Below and to the right of the pointer; where it does not fit there, above or to the left, so that no row is
+    // under the pointer before it moves.
+    const x = m.x + w + edge <= this.w ? m.x + 1 : m.x - w - 1;
+    const y = m.y + h + edge <= this.h ? m.y + 1 : m.y - h - 1;
+    return { x: Math.max(edge, x), y: Math.max(edge, y), w, h, rowH, gapH, pad };
   }
 
   /** Index of the menu's row under a point; -1 on a dividing line or outside. */
@@ -581,7 +594,10 @@ export class App {
     const t = this.tabs[at];
     this.tabAt = at;
     const stamp = stampOf(t.doc.path);
-    if (stamp !== '' && stamp !== t.doc.stamp) {
+    if (t.unread) {
+      t.unread = false;
+      t.doc = this.read(t.doc.path);
+    } else if (stamp !== '' && stamp !== t.doc.stamp) {
       t.doc = this.read(t.doc.path);
       t.selA = t.selB = null;
       t.matchAt = -1;
@@ -738,6 +754,7 @@ export class App {
     const x = this.scrollX, y = this.scrollY;
     const was = this.matches[this.matchIndex];
     this.doc = this.read(doc.path);
+    this.menu = null;
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
@@ -1725,6 +1742,7 @@ export class App {
       this.hoverButton = false;
       this.hoverHead = false;
       this.hoverTab = -1;
+      this.menuPick = -1;
       if (!this.tree.root) {
         this.pick = -1;
         this.recents = this.host.recent();   // another window may have opened a folder meanwhile
@@ -1809,7 +1827,7 @@ export class App {
 
     // POINTER_DOWN
     const tab = this.overDivider(x) ? { index: -1, close: false } : this.tabHit(x, y);
-    if (tab.index >= 0 && (button === 2 || (button === 0 && tab.close))) {
+    if (tab.index >= 0 && (button === 2 || (button === 0 && tab.close && !second))) {
       // The close button, or the middle button anywhere on the tab.
       this.closeTab(tab.index);
       this.layout();
@@ -1913,7 +1931,10 @@ export class App {
 
   wheel(x: number, y: number, dx: number, dy: number): void {
     this.layout();
-    this.closeMenu();
+    if (this.menu) {
+      if (dx !== 0 || dy !== 0) this.closeMenu();
+      return;
+    }
     if (this.palette) {
       if (this.hitAt(x, y) >= 0 && dy !== 0) {
         this.hitScroll += dy > 0 ? 1 : -1;
