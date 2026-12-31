@@ -1,0 +1,196 @@
+// Holt Code as one tsn program: window and input from tsn:window, the GPU from tsn:gpu, glyphs from tsn:text.
+// Everything on screen is drawn by @holtjs/stage.
+import { Game, Scene, WEBGPU } from '@holtjs/stage';
+import '@holtjs/stage/webgpu';
+import { open as openGpu, readPixels, resize as resizeGpu } from 'tsn:gpu';
+import { copyText, createWindow, pickPath, type Window, type WindowEvent } from 'tsn:window';
+import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 'tsn:text';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { App, CMD_COPY, CMD_SELECT_ALL, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { createStubCanvas } from './dom.ts';
+import { GlyphAtlas, type HostText } from './paint.ts';
+
+const CMD_OPEN = 10;
+const FONT_KINDS: FontKind[] = ['mono', 'ui', 'ui-semibold', 'mono-semibold'];
+const CURSORS = ['default', 'pointer', 'col-resize', 'text'];
+const POINTER_KIND: Record<string, number> = { move: 0, down: 1, up: 2, leave: 3 };
+
+// ---- text: tsn:text rasterizes at once, so a glyph is in the atlas the moment it is first asked for ----------------
+const metrics: FontMetrics[] = [];
+let lastGlyph: Glyph | null = null;
+const hostText: HostText = {
+  fontSetup(font, kind, px) { metrics[font] = setFont(font, FONT_KINDS[kind] ?? 'mono', px); },
+  fontMetric(font, which) {
+    const m = metrics[font];
+    return which === 0 ? m.ascent : which === 1 ? m.descent : which === 2 ? m.cell : m.padding;
+  },
+  glyphRequest(font, cp) {
+    lastGlyph = rasterize(font, cp);
+    return lastGlyph.advance;
+  },
+  takePixels() { return lastGlyph; },
+};
+
+// ---- remembering the last folder ------------------------------------------------------------------------------------
+const stateDir = join(homedir(), 'Library', 'Application Support', 'Holt Code');
+const stateFile = join(stateDir, 'last-path');
+function remember(path: string): void {
+  try { mkdirSync(stateDir, { recursive: true }); writeFileSync(stateFile, path); } catch { /* not worth failing over */ }
+}
+function remembered(): string {
+  try { const p = readFileSync(stateFile, 'utf8').trim(); return p && existsSync(p) ? p : ''; } catch { return ''; }
+}
+
+// ---- the stage ------------------------------------------------------------------------------------------------------
+let app: App | null = null;
+let atlas: GlyphAtlas | null = null;
+let win: Window | null = null;
+let wantPick = false;
+let startW = 1, startH = 1, startScale = 1;
+
+const hostApp: HostApp = {
+  setTitle(title) { win?.setTitle(title); },
+  pickFolder() { wantPick = true; },   // after the event that asked for it is done
+  copy(text) { copyText(text); },
+  setCursor(kind) { win?.setCursor(CURSORS[kind] ?? 'default'); },
+};
+
+class Viewer extends Scene {
+  constructor() { super({ key: 'viewer' }); }
+  create() {
+    atlas = new GlyphAtlas(this, hostText);
+    app = new App(this, atlas, hostApp, startW, startH, startScale);
+  }
+  update() {
+    if (!app || !atlas) return;
+    atlas.missing = false;
+    app.draw();
+    atlas.flush();
+  }
+}
+
+function start(layer: number, width: number, height: number, scale: number): Game {
+  startW = width; startH = height; startScale = scale;
+  const gpu = openGpu({ layer, width, height });
+  return new Game({
+    type: WEBGPU, canvas: createStubCanvas(width, height) as any, gpuDevice: gpu.device, gpuContext: gpu.context, gpuFormat: gpu.format,
+    width, height, backgroundColor: '#0d1117', autoStart: false, scene: Viewer,
+  } as any);
+}
+
+let lastMs = 0;
+function frame(game: Game, timeMs: number): void {
+  const dt = lastMs === 0 ? 16.7 : Math.min(100, timeMs - lastMs);
+  lastMs = timeMs;
+  game.step(timeMs, dt);
+}
+
+function openPath(path: string): void {
+  app?.openPath(path);
+  remember(path);
+}
+
+function keyName(key: string): string {
+  return key === ' ' ? 'Space' : key;
+}
+
+// ---- snapshot mode: no window; replay a few events and write one frame as a BMP (how this app is tested unattended) --
+function writeBmp(file: string, f: { width: number; height: number; data: Uint8Array }): void {
+  const row = f.width * 3 + ((4 - ((f.width * 3) % 4)) % 4);
+  const out = new Uint8Array(54 + row * f.height);
+  const dv = new DataView(out.buffer);
+  out[0] = 0x42; out[1] = 0x4d; dv.setUint32(2, out.length, true); dv.setUint32(10, 54, true); dv.setUint32(14, 40, true);
+  dv.setInt32(18, f.width, true); dv.setInt32(22, -f.height, true); dv.setUint16(26, 1, true); dv.setUint16(28, 24, true);
+  for (let y = 0; y < f.height; y++) {
+    let s = y * f.width * 4, d = 54 + y * row;
+    for (let x = 0; x < f.width; x++, s += 4, d += 3) { out[d] = f.data[s + 2]; out[d + 1] = f.data[s + 1]; out[d + 2] = f.data[s]; }
+  }
+  writeFileSync(file, out);
+}
+
+function snapshot(out: string, width: number, height: number, scale: number, steps: string[]): void {
+  const game = start(0, width, height, scale);
+  let t = 0;
+  const tick = () => { frame(game, (t += 16)); };
+  tick();
+  for (const step of steps) {
+    const eq = step.indexOf('=');
+    const k = eq < 0 ? step : step.slice(0, eq), v = eq < 0 ? '' : step.slice(eq + 1);
+    const [a, b] = v.split(',').map(Number);
+    if (!app) break;
+    if (k === 'open') app.openPath(v);
+    else if (k === 'click' || k === 'dblclick') {
+      const n = k === 'click' ? 1 : 2;
+      app.pointer(0, a, b, 0, 0, 0); app.pointer(1, a, b, 0, n, 0); app.pointer(2, a, b, 0, n, 0);
+    } else if (k === 'move') app.pointer(0, a, b, 0, 0, 0);
+    else if (k === 'down') app.pointer(1, a, b, 0, 1, 0);
+    else if (k === 'up') app.pointer(2, a, b, 0, 1, 0);
+    else if (k === 'wheel') app.wheel(width * 0.7, height * 0.5, a, b);
+    else if (k === 'key') app.key(v, 0);
+    else if (k === 'command') app.command(a);
+    tick();
+  }
+  tick();
+  writeBmp(out, readPixels());
+}
+
+// ---- window mode ----------------------------------------------------------------------------------------------------
+function run(startPath: string): void {
+  const w = createWindow({
+    width: 1180, height: 760, title: 'Holt Code',
+    menus: [
+      { title: 'Holt Code', items: [] },
+      { title: '文件', items: [{ title: '打开…', key: 'o', id: CMD_OPEN }] },
+      { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL }] },
+      { title: '显示', items: [
+        { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },
+        null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR },
+      ] },
+    ],
+  });
+  win = w;
+  const game = start(w.layer, w.width, w.height, w.scale);
+  frame(game, performance.now());   // creates the scene, so `app` exists from here on
+  const first = startPath || remembered();
+  if (first) openPath(first);
+
+  w.onEvent = (e: WindowEvent) => {
+    if (!app) return;
+    if (e.type === 'pointer') app.pointer(POINTER_KIND[e.kind], e.x, e.y, e.button, e.clicks, e.mods);
+    else if (e.type === 'wheel') app.wheel(e.x, e.y, e.dx, e.dy);
+    else if (e.type === 'key') app.key(keyName(e.key), e.mods);
+    else if (e.type === 'menu') { if (e.id === CMD_OPEN) wantPick = true; else app.command(e.id); }
+    else if (e.type === 'resize') {
+      resizeGpu(e.width, e.height);
+      game.scale.resize(e.width, e.height);
+      app.resize(e.width, e.height, e.scale);
+    } else if (e.type === 'open') openPath(e.path);
+    else if (e.type === 'close') { w.close(); process.exit(0); }
+    if (wantPick) {
+      wantPick = false;
+      const p = pickPath();
+      if (p) openPath(p);
+    }
+  };
+  w.onFrame = (t) => frame(game, t);
+}
+
+const args = process.argv.slice(2);
+let shot = '', path = '', width = 2360, height = 1520, scale = 2;
+const steps: string[] = [];
+for (let i = 0; i < args.length; i++) {
+  const a = args[i];
+  if (a === '--snapshot') shot = args[++i];
+  else if (a === '--size') { const [sw, sh] = args[++i].split('x').map(Number); width = sw; height = sh; }
+  else if (a === '--scale') scale = Number(args[++i]);
+  else if (a === '--do') steps.push(args[++i]);
+  else if (!a.startsWith('-')) path = resolve(a);
+}
+if (shot) {
+  if (path) steps.unshift('open=' + path);
+  snapshot(shot, width, height, scale, steps);
+} else {
+  run(path);
+}

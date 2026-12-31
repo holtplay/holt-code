@@ -1,0 +1,1 @@
+{ "name": "holt-code", "private": true, "type": "module", "dependencies": { "@holtjs/stage": "0.89.35" } }

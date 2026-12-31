@@ -1,0 +1,47 @@
+# Holt Code
+
+A read-only code viewer for macOS: a file tree on the left, syntax-highlighted source on the right. It is written entirely in TypeScript. Everything on screen is drawn by [`@holtjs/stage`](https://holt.js.org/stage/) on the GPU, and the program is compiled to a native executable by [tsn](https://github.com/typenoon/tsn). There is no browser, no web view and no C host.
+
+![Holt Code showing its own source](docs/screenshot.png)
+
+## What it does
+
+- Opens a folder or a single file (menu, drag and drop, or a path on the command line).
+- File tree with folders that expand and collapse; a draggable divider; the sidebar can be hidden.
+- Syntax highlighting, line numbers, text selection and copy, zoom, scrolling in both directions.
+- Read-only: it never writes to the files it shows.
+
+## Build
+
+Requirements: macOS 14 or later on Apple silicon, Node.js (for `npm install` only), and a tsn build that has the built-in modules `tsn:gpu`, `tsn:window` and `tsn:text`. Those modules are proposed in [typenoon/tsn#49](https://github.com/typenoon/tsn/pull/49); until it is merged, build tsn from that branch.
+
+```sh
+npm install
+mkdir -p build
+tsn build src/native.ts -o build/holt-code     # a few minutes the first time
+./scripts/bundle.sh                             # wraps it into build/Holt Code.app and a zip
+```
+
+Run `build/holt-code <path>` directly, or open the app. The app is ad-hoc signed, so the first launch needs right click → Open.
+
+To render one frame to a file without opening a window:
+
+```sh
+build/holt-code --snapshot out.bmp --size 1180x760 --scale 2 <path>
+```
+
+## Layout
+
+| File | Role |
+| --- | --- |
+| `src/native.ts` | Entry point: window, input, GPU device and glyphs from tsn's built-in modules |
+| `src/app.ts` | The application: layout, tree, code view, selection, scrolling, commands |
+| `src/paint.ts` | Glyph atlas and the quad layers everything is drawn with |
+| `src/syntax.ts` | Line tokenizer for highlighting |
+| `src/files.ts` | Folder tree and document loading |
+| `src/dom.ts` | The small canvas stand-in the engine expects |
+
+## Known limits
+
+- macOS only.
+- While the window edge is being dragged, the content is re-laid out only when the drag ends.
