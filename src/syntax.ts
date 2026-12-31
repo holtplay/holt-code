@@ -472,7 +472,8 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
 
     if ((c === 34 || c === 39) && lang.quotes.indexOf(String.fromCharCode(c)) >= 0) {
       // A lone apostrophe in Rust lifetimes ('a) or prose is not a string.
-      if (c === 39 && lang.name === 'Rust' && s.charCodeAt(i + 2) !== 39 && s.charCodeAt(i + 1) !== 92) {
+      const wide = s.charCodeAt(i + 1) >= 0xd800 && s.charCodeAt(i + 1) < 0xdc00 ? 1 : 0;   // a character of two units
+      if (c === 39 && lang.name === 'Rust' && s.charCodeAt(i + 2 + wide) !== 39 && s.charCodeAt(i + 1) !== 92) {
         out.push(i + 1, T_PUNCT);
         i++;
         continue;

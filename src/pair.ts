@@ -24,19 +24,16 @@ function tokenAt(tokens: number[], col: number): number {
   return -1;
 }
 
-/** Where the stretch of one kind that holds a character ends, or -1 when the character is not of that kind. */
+/** Where the string or comment that holds a character ends, or -1 when the character is not of that kind. */
 function runEnd(tokens: number[], col: number, kind: number): number {
-  let t = tokenAt(tokens, col);
-  if (t < 0 || classOf(tokens[t + 1]) !== kind) return -1;
-  while (t + 2 < tokens.length && classOf(tokens[t + 3]) === kind) t += 2;
-  return tokens[t];
+  const t = tokenAt(tokens, col);
+  return t < 0 || classOf(tokens[t + 1]) !== kind ? -1 : tokens[t];
 }
 
 /** Where it starts. */
 function runStart(tokens: number[], col: number, kind: number): number {
-  let t = tokenAt(tokens, col);
+  const t = tokenAt(tokens, col);
   if (t < 0 || classOf(tokens[t + 1]) !== kind) return -1;
-  while (t >= 2 && classOf(tokens[t - 1]) === kind) t -= 2;
   return t >= 2 ? tokens[t - 2] : 0;
 }
 
@@ -120,29 +117,35 @@ export function partnerOf(doc: Document, line: number, col: number): Spot | null
     return null;
   }
 
-  // Inside a string or a comment: only as far as that one goes, on this line and on the lines it runs over.
+  // Inside a string or a comment: only as far as that one goes, on this line and on the lines it is open over.
   if (forward) {
     for (let i = line; i < last && chars < CHARS_MAX; i++) {
       const s = lines[i];
       chars += s.length;
-      const tokens = doc.tokensOf(i);
-      const end = runEnd(tokens, i === line ? col : 0, kind);
-      if (end < 0) return null;
-      const k = along(s, tokens, i === line ? col + 1 : 0, end, true, mine, other, kind);
-      if (k >= 0) return { line: i, col: k };
-      if (end < s.length) return null;
+      if (s.length > 0) {
+        const tokens = doc.tokensOf(i);
+        const end = runEnd(tokens, i === line ? col : 0, kind);
+        if (end < 0) return null;
+        const k = along(s, tokens, i === line ? col + 1 : 0, end, true, mine, other, kind);
+        if (k >= 0) return { line: i, col: k };
+        if (end < s.length) return null;
+      }
+      if (!doc.runsOn(i)) return null;
     }
     return null;
   }
   for (let i = line; i >= first && chars < CHARS_MAX; i--) {
     const s = lines[i];
     chars += s.length;
-    const tokens = doc.tokensOf(i);
-    const start = runStart(tokens, i === line ? col : s.length - 1, kind);
-    if (start < 0) return null;
-    const k = along(s, tokens, i === line ? col - 1 : s.length - 1, start, false, mine, other, kind);
-    if (k >= 0) return { line: i, col: k };
-    if (start > 0) return null;
+    if (s.length > 0) {
+      const tokens = doc.tokensOf(i);
+      const start = runStart(tokens, i === line ? col : s.length - 1, kind);
+      if (start < 0) return null;
+      const k = along(s, tokens, i === line ? col - 1 : s.length - 1, start, false, mine, other, kind);
+      if (k >= 0) return { line: i, col: k };
+      if (start > 0) return null;
+    }
+    if (i === 0 || !doc.runsOn(i - 1)) return null;
   }
   return null;
 }

@@ -212,6 +212,12 @@ export class Document {
     }
     return this.tokens[line];
   }
+
+  /** Whether a string or a comment that is open at the end of a line goes on into the next one. */
+  runsOn(line: number): boolean {
+    this.tokensOf(line);
+    return this.states[line + 1] !== 0;
+  }
 }
 
 export function parentOf(path: string): string {
