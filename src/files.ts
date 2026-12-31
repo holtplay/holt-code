@@ -12,6 +12,18 @@ export interface TreeNode {
   open: boolean;
   /** null until the folder is opened for the first time. */
   children: TreeNode[] | null;
+  /** What the folder looked like when it was listed; see stampOf(). */
+  stamp: string;
+}
+
+/** Changes when a file is rewritten or a folder gains, loses or renames an entry. Empty when the path is gone. */
+export function stampOf(path: string): string {
+  try {
+    const st = statSync(path);
+    return `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return '';
+  }
 }
 
 const HIDDEN = new Set(['.git', '.DS_Store', '.hg', '.svn']);
@@ -36,7 +48,7 @@ function listFolder(path: string, depth: number): TreeNode[] {
     if (HIDDEN.has(e.name)) continue;
     const full = join(path, e.name);
     const dir = e.isDirectory() || (e.isSymbolicLink() && isDirectory(full));
-    out.push({ name: e.name, path: full, dir, depth, open: false, children: null });
+    out.push({ name: e.name, path: full, dir, depth, open: false, children: null, stamp: '' });
   }
   out.sort((a, b) => {
     if (a.dir !== b.dir) return a.dir ? -1 : 1;
@@ -52,14 +64,15 @@ export class FileTree {
   rows: TreeNode[] = [];
 
   open(path: string): void {
-    this.root = { name: basename(path) || path, path, dir: true, depth: -1, open: true, children: listFolder(path, 0) };
+    this.root = { name: basename(path) || path, path, dir: true, depth: -1, open: true, children: null, stamp: '' };
+    this.list(this.root);
     this.rebuild();
   }
 
   toggle(node: TreeNode): void {
     if (!node.dir) return;
     node.open = !node.open;
-    if (node.open && node.children === null) node.children = listFolder(node.path, node.depth + 1);
+    if (node.open && node.children === null) this.list(node);
     this.rebuild();
   }
 
@@ -69,14 +82,40 @@ export class FileTree {
     let node = this.root;
     const parts = path.slice(this.root.path.length).split('/').filter((p) => p.length > 0);
     for (const part of parts) {
-      if (node.children === null) node.children = listFolder(node.path, node.depth + 1);
-      const next = node.children.find((c) => c.name === part);
+      if (node.children === null) this.list(node);
+      const next = node.children!.find((c) => c.name === part);
       if (!next) break;
       if (next.dir) next.open = true;
       node = next;
     }
     this.rebuild();
     return this.rows.findIndex((r) => r.path === path);
+  }
+
+  private list(node: TreeNode): void {
+    node.stamp = stampOf(node.path);
+    node.children = listFolder(node.path, node.depth + 1);
+  }
+
+  /** List again every folder whose contents changed on disk; folders that are open stay open. True when any did. */
+  refresh(): boolean {
+    let changed = false;
+    const visit = (node: TreeNode) => {
+      const old = node.children;
+      if (old === null) return;
+      if (stampOf(node.path) !== node.stamp) {
+        this.list(node);
+        for (const c of node.children!) {
+          const was = c.dir ? old.find((o) => o.dir && o.name === c.name) : undefined;
+          if (was) { c.open = was.open; c.children = was.children; c.stamp = was.stamp; }
+        }
+        changed = true;
+      }
+      for (const c of node.children!) if (c.dir) visit(c);
+    };
+    if (this.root) visit(this.root);
+    if (changed) this.rebuild();
+    return changed;
   }
 
   private rebuild(): void {
@@ -109,6 +148,8 @@ export class Document {
   /** Longest line, in characters (tabs count as their width). */
   maxColumns = 0;
   bytes = 0;
+  /** stampOf() the file when it was read. */
+  stamp = '';
 
   private tokens: number[][] = [];
   private states: number[] = [0];
@@ -123,14 +164,15 @@ export class Document {
     d.path = path;
     d.name = basename(path);
     d.language = languageFor(d.name);
-    if (readImage && IMAGE_NAME.test(d.name)) {
-      d.picture = readImage(path);
-      if (d.picture) return d;
-    }
     let buf;
     try {
       const st = statSync(path);
       d.bytes = st.size;
+      d.stamp = `${st.mtimeMs}:${st.size}`;
+      if (readImage && IMAGE_NAME.test(d.name)) {
+        d.picture = readImage(path);
+        if (d.picture) return d;
+      }
       if (st.size > MAX_BYTES) {
         d.notice = '文件太大';
         return d;
@@ -177,3 +219,164 @@ export function parentOf(path: string): string {
 }
 
 export { isDirectory };
+
+// ---- every file of the project, for opening by name and for searching ----------------------------------------------
+
+const SKIPPED = new Set([...HIDDEN, 'node_modules']);
+const FILES_MAX = 200000;
+
+/** Walks the project a little at a time, so that a large one never stalls a frame. */
+export class ProjectFiles {
+  readonly root: string;
+  /** Paths below the root, with forward slashes. Grows until done. */
+  readonly files: string[] = [];
+  /** The same paths in lower case, for matching. */
+  readonly lower: string[] = [];
+  done = false;
+  private readonly pending: string[] = [''];
+  // What the project's own .gitignore leaves out, as far as its plain lines say: names, paths from the root, *.ext.
+  private readonly names = new Set<string>(SKIPPED);
+  private readonly paths = new Set<string>();
+  private readonly endings: string[] = [];
+
+  constructor(root: string) {
+    this.root = root;
+    let lines: string[] = [];
+    try { lines = readFileSync(join(root, '.gitignore'), 'utf8').split('\n'); } catch { /* none */ }
+    for (let line of lines) {
+      line = line.trim();
+      if (line.length === 0 || line.startsWith('#') || line.startsWith('!')) continue;
+      if (line.endsWith('/')) line = line.slice(0, -1);
+      const anchored = line.startsWith('/');
+      if (anchored) line = line.slice(1);
+      if (/^\*[^*?\[\/]+$/.test(line)) this.endings.push(line.slice(1));
+      else if (/[*?\[]/.test(line) || line.length === 0) continue;   // other patterns are not understood: keep the files
+      else if (anchored || line.includes('/')) this.paths.add(line);
+      else this.names.add(line);
+    }
+  }
+
+  private left(name: string, rel: string): boolean {
+    if (this.names.has(name) || this.paths.has(rel)) return true;
+    for (const e of this.endings) if (name.endsWith(e)) return true;
+    return false;
+  }
+
+  /** Read folders until the clock passes `deadline` (Date.now() milliseconds). */
+  step(deadline: number): void {
+    while (!this.done && Date.now() < deadline) {
+      const rel = this.pending.pop();
+      if (rel === undefined) { this.done = true; break; }
+      let entries;
+      try {
+        entries = readdirSync(rel ? join(this.root, rel) : this.root, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const e of entries) {
+        const r = rel ? rel + '/' + e.name : e.name;
+        if (this.left(e.name, r)) continue;
+        // Links to folders are not followed: they can loop.
+        if (e.isDirectory()) this.pending.push(r);
+        else if (e.isFile() || (e.isSymbolicLink() && !isDirectory(join(this.root, r)))) { this.files.push(r); this.lower.push(r.toLowerCase()); }
+      }
+      if (this.files.length >= FILES_MAX) this.done = true;
+    }
+  }
+}
+
+function wordStart(path: string, i: number): boolean {
+  if (i === 0) return true;
+  const c = path.charCodeAt(i - 1);
+  return c === 47 || c === 46 || c === 95 || c === 45 || c === 32;
+}
+
+/** How well `query` (lower case) picks out `path` (lower case): higher is better, -1 when its letters do not appear in order. */
+export function matchScore(path: string, query: string): number {
+  const base = path.lastIndexOf('/') + 1;
+  const whole = path.indexOf(query, base);
+  if (whole >= 0) return 1000 + (whole === base ? 200 : wordStart(path, whole) ? 100 : 0) - (path.length - base) - path.length * 0.01;
+  // The letters in order: first inside the name alone, then anywhere in the path.
+  const inName = !query.includes('/');
+  for (let pass = inName ? 0 : 1; pass < 2; pass++) {
+    const from = pass === 0 ? base : 0;
+    let score = pass === 0 ? 300 : 0;
+    let at = from - 1, run = 0, ok = true;
+    for (let k = 0; k < query.length; k++) {
+      const next = path.indexOf(query[k], at + 1);
+      if (next < 0) { ok = false; break; }
+      run = next === at + 1 && k > 0 ? run + 1 : 0;
+      score += wordStart(path, next) ? 12 : run > 0 ? 6 + run : 1;
+      at = next;
+    }
+    if (ok) return Math.max(0, score - path.length * 0.05);
+  }
+  return -1;
+}
+
+export interface Hit {
+  /** Path below the project's root. */
+  path: string;
+  /** Line and column of the match; line -1 when the hit is the file itself. */
+  line: number;
+  col: number;
+  /** The part of the line shown in the list, and where the match starts in it. */
+  text: string;
+  at: number;
+}
+
+const SEARCH_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Lower case for comparing, but only where that keeps every character in its place (columns must stay true). */
+export function fold(text: string): string {
+  const low = text.toLowerCase();
+  return low.length === text.length ? low : text;
+}
+
+function snippet(rel: string, line: number, text: string, start: number, at: number, end: number): Hit {
+  let first = start;
+  while (first < at && (text.charCodeAt(first) === 32 || text.charCodeAt(first) === 9)) first++;
+  const cut = at - first > 40;
+  const from = cut ? at - 24 : first;
+  const shown = text.slice(from, Math.min(end, from + 240)).replace(/[\t\r]/g, ' ');
+  return { path: rel, line, col: at - start, text: (cut ? '…' : '') + shown, at: at - from + (cut ? 1 : 0) };
+}
+
+/** Lines of one file that contain `query` (already folded), the first match of each line. */
+export function searchFile(root: string, rel: string, query: string, max: number): Hit[] {
+  const out: Hit[] = [];
+  if (IMAGE_NAME.test(rel)) return out;
+  let buf;
+  try {
+    const path = join(root, rel);
+    if (statSync(path).size > SEARCH_MAX_BYTES) return out;
+    buf = readFileSync(path);
+  } catch {
+    return out;
+  }
+  if (buf.subarray(0, 8192).includes(0)) return out;
+  const text = buf.toString('utf8');
+  const low = text.toLowerCase();
+  if (low.length !== text.length) {
+    // Some character changes length in lower case: fold line by line, as find in a file does.
+    let start = 0;
+    for (let line = 0; start <= text.length && out.length < max; line++) {
+      let end = text.indexOf('\n', start);
+      if (end < 0) end = text.length;
+      const at = fold(text.slice(start, end)).indexOf(query);
+      if (at >= 0) out.push(snippet(rel, line, text, start, start + at, end));
+      start = end + 1;
+    }
+    return out;
+  }
+  let at = low.indexOf(query);
+  let line = 0, start = 0;
+  while (at >= 0 && out.length < max) {
+    for (let nl = text.indexOf('\n', start); nl >= 0 && nl < at; nl = text.indexOf('\n', start)) { line++; start = nl + 1; }
+    let end = text.indexOf('\n', at);
+    if (end < 0) end = text.length;
+    out.push(snippet(rel, line, text, start, at, end));
+    at = low.indexOf(query, end);
+  }
+  return out;
+}

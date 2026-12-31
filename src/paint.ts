@@ -6,6 +6,7 @@
 // A Layer is a clipped stage Container holding one of each.
 
 import type { Scene } from '@holtjs/stage';
+import { iconPixels } from './icons.ts';
 
 export interface HostText {
   /** kind: 0 monospace, 1 interface, 2 interface semibold, 3 monospace semibold. */
@@ -22,6 +23,8 @@ export const FONT_CODE = 0;
 export const FONT_UI = 1;
 export const FONT_UI_BOLD = 2;
 export const FONT_CODE_BOLD = 3;
+/** Not a font: the icons of icons.ts, kept in the same atlas so that they draw in the same batch as text. */
+const FONT_ICON = 4;
 
 interface Glyph {
   advance: number;
@@ -45,6 +48,8 @@ const FONT_SHIFT = 0x200000;
 export class GlyphAtlas {
   readonly fonts: FontInfo[] = [];
   pad = 2;
+  /** Side of an icon in device pixels. */
+  iconSize = 16;
   /** Changes whenever the texture is replaced; layers re-bind when they see a new key. */
   key = '';
   /** True when a glyph that was drawn this frame had no pixels yet: the host must draw again. */
@@ -102,7 +107,12 @@ export class GlyphAtlas {
   get(font: number, cp: number): Glyph {
     const k = font * FONT_SHIFT + cp;
     let g = this.glyphs.get(k);
-    if (!g) {
+    if (!g && font === FONT_ICON) {
+      g = { advance: this.iconSize, frame: 0, color: false };
+      this.glyphs.set(k, g);
+      const side = this.iconSize + this.pad * 2;
+      this.accept(font, cp, side, side, iconPixels(cp, this.iconSize, this.pad));
+    } else if (!g) {
       let advance = this.host.glyphRequest(font, cp);
       const info = this.fonts[font];
       if (info.mono) {
@@ -272,6 +282,11 @@ export class Layer {
     this.gAlpha[i] = alpha;
     this.gFrame[i] = g.frame;
     return g.advance;
+  }
+
+  /** One icon of icons.ts with its top left corner at x, y. */
+  icon(kind: number, x: number, y: number, color: number, alpha = 1): void {
+    this.glyph(FONT_ICON, kind, x, y, color, alpha);
   }
 
   /** A run of text; stops drawing past maxX (the pen keeps moving). Returns the pen's final x. */

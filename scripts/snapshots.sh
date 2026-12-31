@@ -21,5 +21,11 @@ shot find "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=8
 shot drop "$ROOT" --do drop=1
 shot image "$ROOT/docs/screenshot.png"
 shot image-zoom "$ROOT/docs/screenshot.png" --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do wheel=300,200
+shot welcome-recent --do "recent=$ROOT" --do "recent=$ROOT/src" --do "recent=$HOME"
+shot switcher "$ROOT" --do "recent=$ROOT/src" --do "recent=$HOME" --do command=13 --do key=ArrowDown
+shot tree "$ROOT/src/icons.ts"
+shot go-to-file "$ROOT" --do command=16 --do type=sna --do wait=5
+shot search "$ROOT" --do command=17 --do type=scroll --do wait=40 --do key=ArrowDown --do key=ArrowDown
+shot search-taken "$ROOT" --do command=17 --do type=glyphRequest --do wait=40 --do key=Enter
 shot binary "$ROOT/build/holt-code"
 ls -l "$OUT"

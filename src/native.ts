@@ -6,10 +6,10 @@ import { open as openGpu, readPixels, resize as resizeGpu } from 'tsn:gpu';
 import { copyText, createWindow, pickPath, readImage, type Window, type WindowEvent } from 'tsn:window';
 import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 'tsn:text';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { App, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { dirname, join, resolve } from 'node:path';
+import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -46,6 +46,48 @@ function remembered(): string {
   try { const p = readFileSync(stateFile, 'utf8').trim(); return p && existsSync(p) ? p : ''; } catch { return ''; }
 }
 
+// ---- the folders that were open before ---------------------------------------------------------------------------------
+// One path per line, the latest first. Every window is its own process, so the file is read again whenever the list
+// is needed and before it is changed. Snapshot mode keeps the list in memory and leaves the disk alone.
+const recentFile = join(stateDir, 'recent');
+const RECENT_MAX = 20;
+let persist = false;
+let recentList: string[] = [];
+function isFolder(p: string): boolean {
+  try { return statSync(p).isDirectory(); } catch { return false; }
+}
+/** Every remembered folder, also those that are not there right now (a disk that is not attached comes back). */
+function recentLines(): string[] {
+  let lines: string[] = [];
+  try { lines = readFileSync(recentFile, 'utf8').split('\n'); } catch { /* none yet */ }
+  if (lines.length === 0) {
+    // Before this list existed only the last path was kept.
+    const last = remembered();
+    if (last) lines = [isFolder(last) ? last : dirname(last)];
+  }
+  return lines.filter((p, i) => p.length > 0 && lines.indexOf(p) === i);
+}
+function recent(): string[] {
+  if (persist) recentList = recentLines().filter(isFolder);
+  return recentList;
+}
+function opened(folder: string): void {
+  if (!persist) {
+    recentList = [folder, ...recentList.filter((p) => p !== folder)];
+    return;
+  }
+  remember(folder);
+  if (folder.includes('\n')) return;   // one path per line
+  const all = [folder, ...recentLines().filter((p) => p !== folder)].slice(0, RECENT_MAX);
+  try {
+    // Written beside the file and moved over it, so that another window never reads half a list.
+    mkdirSync(stateDir, { recursive: true });
+    const draft = `${recentFile}.${process.pid}`;
+    writeFileSync(draft, all.join('\n') + '\n');
+    renameSync(draft, recentFile);
+  } catch { /* not worth failing over */ }
+}
+
 // ---- the stage ------------------------------------------------------------------------------------------------------
 let app: App | null = null;
 let atlas: GlyphAtlas | null = null;
@@ -59,6 +101,9 @@ const hostApp: HostApp = {
   copy(text) { copyText(text); },
   readImage(path) { return readImage(path, 4096); },
   setCursor(kind) { win?.setCursor(CURSORS[kind] ?? 'default'); },
+  recent,
+  opened,
+  home: homedir(),
 };
 
 class Viewer extends Scene {
@@ -85,10 +130,18 @@ function start(layer: number, width: number, height: number, scale: number): Gam
 }
 
 let lastMs = 0;
+let frameFailed = false;
 function frame(game: Game, timeMs: number): void {
   const dt = lastMs === 0 ? 16.7 : Math.min(100, timeMs - lastMs);
   lastMs = timeMs;
-  game.step(timeMs, dt);
+  try {
+    game.step(timeMs, dt);
+  } catch (e) {
+    // A frame that fails leaves the window empty; say why, once.
+    if (!frameFailed) console.error('frame failed: ' + (e instanceof Error ? e.stack ?? e.message : String(e)));
+    frameFailed = true;
+    throw e;
+  }
 }
 
 function openPath(path: string): void {
@@ -115,6 +168,8 @@ function writeBmp(file: string, f: { width: number; height: number; data: Uint8A
 }
 
 function snapshot(out: string, width: number, height: number, scale: number, steps: string[]): void {
+  // Folders named by `recent=` are in the list before the first frame.
+  for (const step of steps) if (step.startsWith('recent=')) recentList.push(step.slice(7));
   const game = start(0, width, height, scale);
   let t = 0;
   const tick = () => { frame(game, (t += 16)); };
@@ -136,6 +191,7 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'type') { for (const ch of v) app.key(ch === ' ' ? 'Space' : ch, 0); }
     else if (k === 'drop') app.setDropping(v === '1');
     else if (k === 'command') app.command(a);
+    else if (k === 'wait') { for (let i = 0; i < a; i++) tick(); }
     tick();
   }
   tick();
@@ -164,9 +220,14 @@ function run(startPath: string): void {
     width: 1180, height: 760, title: 'Holt Code',
     menus: [
       { title: 'Holt Code', items: [] },
-      { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, null, { title: '关闭', key: 'w', id: CMD_CLOSE }] },
+      { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭', key: 'w', id: CMD_CLOSE }] },
       { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
         null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
+        null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
+      ] },
+      { title: '前往', items: [
+        { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE },
+        null, { title: '后退', key: '[', id: CMD_BACK }, { title: '前进', key: ']', id: CMD_FORWARD },
       ] },
       { title: '显示', items: [
         { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },
@@ -175,6 +236,7 @@ function run(startPath: string): void {
     ],
   });
   win = w;
+  persist = true;
   const game = start(w.layer, w.width, w.height, w.scale);
   frame(game, performance.now());   // creates the scene, so `app` exists from here on
   if (windowIndex > 0) w.moveBy(28 * (windowIndex % 10), 28 * (windowIndex % 10));
@@ -205,7 +267,13 @@ function run(startPath: string): void {
       if (p) openPath(p);
     }
   };
-  w.onFrame = (t) => frame(game, t);
+  // The window draws when something happens to it. Two things happen without it: the palette works through the
+  // project a slice per frame, and files change on disk.
+  w.onFrame = (t) => {
+    frame(game, t);
+    if (app && app.busy) w.requestFrame();
+  };
+  setInterval(() => { if (app && app.poll()) w.requestFrame(); }, 1000);
 }
 
 const args = process.argv.slice(2);
