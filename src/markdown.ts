@@ -1079,13 +1079,20 @@ export function textBetween(page: Page, blocks: Block[], from: Spot, to: Spot): 
   for (let i = from.seq; i <= to.seq && i < R.length; i++) {
     const r = R[i];
     let piece = r.text.slice(i === from.seq ? from.off : 0, i === to.seq ? to.off : r.text.length);
-    // A list inside a list stands in from it.
-    if (r.cell === MARK && blocks[r.block] && (i > from.seq || from.off === 0)) piece = '  '.repeat(Math.max(0, blocks[r.block].depth - 1)) + piece;
+    // An item taken from its start stands in as deep as its list is, and says whether it is done.
+    const b = blocks[r.block];
+    const starts = i > from.seq ? !p || p.block !== r.block : from.off === 0 && (i === 0 || R[i - 1].block !== r.block);
+    if (starts && b && b.kind === 'item' && !(i === to.seq && to.off === 0)) {
+      piece = '  '.repeat(Math.max(0, b.depth - 1)) + (b.task === 1 ? '[x] ' : b.task === 0 ? '[ ] ' : '') + piece;
+    }
     if (p) {
       const kind = blocks[r.block] ? blocks[r.block].kind : 'para';
       if (p.block !== r.block) {
         out += kind === 'item' && blocks[p.block] && blocks[p.block].kind === 'item' ? '\n' : '\n\n';
-        if (r.cell > 0 && kind === 'table') out += '\t'.repeat(r.cell % Math.max(1, blocks[r.block].align.length));
+        if (r.cell > 0 && kind === 'table') {
+          const columns = Math.max(1, blocks[r.block].align.length);
+          out += '\n'.repeat(Math.floor(r.cell / columns)) + '\t'.repeat(r.cell % columns);
+        }
       }
       else if (kind === 'code') out += r.line === p.line ? '' : '\n'.repeat(Math.max(1, r.line - p.line));
       else {

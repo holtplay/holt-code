@@ -2467,8 +2467,8 @@ export class App {
         if (y < this.codeTop) this.scrollY -= this.lineH;
         else if (y > this.h) this.scrollY += this.lineH;
       } else if (this.drag === 'page') {
-        if (y < this.codeTop) this.scrollY -= this.lineH;
-        else if (y > this.h) this.scrollY += this.lineH;
+        if (y < this.codeTop) { this.scrollY -= this.lineH; this.pressMoved = true; }
+        else if (y > this.h) { this.scrollY += this.lineH; this.pressMoved = true; }
         this.clampScroll();
         if (Math.abs(x - this.pressX) + Math.abs(y - this.pressY) > this.px(4)) this.pressMoved = true;
         if (this.pressMoved) this.pageB = this.spotOf(x, y) ?? this.pageB;
@@ -2635,6 +2635,7 @@ export class App {
 
   wheel(x: number, y: number, dx: number, dy: number): void {
     this.layout();
+    this.pressLink = '';   // what was pressed is no longer under the pointer
     if (this.menu) {
       if (dx !== 0 || dy !== 0) this.closeMenu();
       return;
