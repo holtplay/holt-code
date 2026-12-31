@@ -36,4 +36,14 @@ shot menu-tree "$ROOT" --do menu=200,466 --do move=270,520
 shot menu-tab "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do menu=640,40 --do move=700,100
 shot menu-code "$ROOT/src/app.ts" --do down=900,400 --do move=1500,640 --do up=1500,640 --do menu=1300,700
 shot binary "$ROOT/build/holt-code"
+shot wrap "$ROOT/AGENTS.md" --do command=22
+shot wrap-code "$ROOT/scripts/snapshots.sh" --do command=22 --do wheel=0,600 --do down=900,500 --do move=1700,700 --do up=1700,700
+shot wrap-find "$ROOT/README.md" --do command=22 --do command=7 --do type=the
+shot light "$ROOT/src/app.ts" --do look=light --do wheel=0,2400 --do down=900,400 --do move=1500,640 --do up=1500,640
+shot light-wrap "$ROOT/AGENTS.md" --do look=light --do command=22
+shot light-tabs "$ROOT" --do look=light --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do menu=1240,40 --do move=1300,100
+shot light-search "$ROOT" --do look=light --do command=17 --do type=scroll --do wait=40 --do key=ArrowDown
+shot light-find "$ROOT/src/app.ts" --do look=light --do command=7 --do type=scroll --do command=8
+shot light-welcome --do look=light --do "recent=$ROOT" --do "recent=$ROOT/src" --do "recent=$HOME"
+shot light-image "$ROOT/docs/screenshot.png" --do look=light
 ls -l "$OUT"
