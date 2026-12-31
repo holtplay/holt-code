@@ -17,5 +17,7 @@ shot code "$ROOT/src/app.ts"
 shot select "$ROOT/src/app.ts" --do wheel=0,900 --do down=900,400 --do move=1500,640 --do up=1500,640
 shot zoom "$ROOT/src/syntax.ts" --do command=1 --do command=1 --do command=1
 shot no-sidebar "$ROOT/src/paint.ts" --do command=6
+shot find "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=8
+shot drop "$ROOT" --do drop=1
 shot binary "$ROOT/docs/screenshot.png"
 ls -l "$OUT"

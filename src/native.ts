@@ -8,11 +8,12 @@ import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { App, CMD_COPY, CMD_SELECT_ALL, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_TOGGLE_SIDEBAR, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
 const CMD_OPEN = 10;
+const CMD_CLOSE = 11;
 const FONT_KINDS: FontKind[] = ['mono', 'ui', 'ui-semibold', 'mono-semibold'];
 const CURSORS = ['default', 'pointer', 'col-resize', 'text'];
 const POINTER_KIND: Record<string, number> = { move: 0, down: 1, up: 2, leave: 3 };
@@ -129,6 +130,8 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'up') app.pointer(2, a, b, 0, 1, 0);
     else if (k === 'wheel') app.wheel(width * 0.7, height * 0.5, a, b);
     else if (k === 'key') app.key(v, 0);
+    else if (k === 'type') { for (const ch of v) app.key(ch === ' ' ? 'Space' : ch, 0); }
+    else if (k === 'drop') app.setDropping(v === '1');
     else if (k === 'command') app.command(a);
     tick();
   }
@@ -142,8 +145,10 @@ function run(startPath: string): void {
     width: 1180, height: 760, title: 'Holt Code',
     menus: [
       { title: 'Holt Code', items: [] },
-      { title: '文件', items: [{ title: '打开…', key: 'o', id: CMD_OPEN }] },
-      { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL }] },
+      { title: '文件', items: [{ title: '打开…', key: 'o', id: CMD_OPEN }, null, { title: '关闭', key: 'w', id: CMD_CLOSE }] },
+      { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
+        null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
+      ] },
       { title: '显示', items: [
         { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },
         null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR },
@@ -161,12 +166,17 @@ function run(startPath: string): void {
     if (e.type === 'pointer') app.pointer(POINTER_KIND[e.kind], e.x, e.y, e.button, e.clicks, e.mods);
     else if (e.type === 'wheel') app.wheel(e.x, e.y, e.dx, e.dy);
     else if (e.type === 'key') app.key(keyName(e.key), e.mods);
-    else if (e.type === 'menu') { if (e.id === CMD_OPEN) wantPick = true; else app.command(e.id); }
+    else if (e.type === 'menu') {
+      if (e.id === CMD_OPEN) wantPick = true;
+      else if (e.id === CMD_CLOSE) { w.close(); process.exit(0); }
+      else app.command(e.id);
+    }
     else if (e.type === 'resize') {
       resizeGpu(e.width, e.height);
       game.scale.resize(e.width, e.height);
       app.resize(e.width, e.height, e.scale);
-    } else if (e.type === 'open') openPath(e.path);
+    } else if (e.type === 'drop') app.setDropping(e.over);
+    else if (e.type === 'open') { app.setDropping(false); openPath(e.path); }
     else if (e.type === 'close') { w.close(); process.exit(0); }
     if (wantPick) {
       wantPick = false;

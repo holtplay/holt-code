@@ -29,6 +29,9 @@ export const CMD_ZOOM_RESET = 3;
 export const CMD_COPY = 4;
 export const CMD_SELECT_ALL = 5;
 export const CMD_TOGGLE_SIDEBAR = 6;
+export const CMD_FIND = 7;
+export const CMD_FIND_NEXT = 8;
+export const CMD_FIND_PREVIOUS = 9;
 
 const C = {
   side: 0x161b22,
@@ -44,6 +47,8 @@ const C = {
   hover: 0xb1bac4,
   selection: 0x264f78,
   folder: 0xd0d7de,
+  match: 0xe3b341,
+  field: 0x0d1117,
 };
 
 const TOKEN_COLOR: number[] = [];
@@ -87,7 +92,13 @@ export class App {
   private treeCursor = -1;
   private scrollX = 0;
   private scrollY = 0;
-  private focus: 'tree' | 'code' = 'tree';
+  private focus: 'tree' | 'code' | 'find' = 'tree';
+  private dropping = false;
+
+  private findOpen = false;
+  private findQuery = '';
+  private matches: Pos[] = [];
+  private matchIndex = -1;
 
   private hoverRow = -1;
   private hoverButton = false;
@@ -183,6 +194,59 @@ export class App {
     this.scrollY = 0;
     this.selA = this.selB = null;
     this.updateTitle();
+    this.search(false);
+  }
+
+  /** Files are being dragged over the window (true) or have left it (false). */
+  setDropping(over: boolean): void {
+    this.dropping = over;
+  }
+
+  // ---- find ----------------------------------------------------------------------------------------------------
+
+  private search(jump: boolean): void {
+    this.matches = [];
+    this.matchIndex = -1;
+    const doc = this.doc;
+    const q = this.findQuery.toLowerCase();
+    if (!this.findOpen || !doc || doc.notice || q.length === 0) return;
+    for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
+      const line = doc.lines[i].toLowerCase();
+      for (let at = line.indexOf(q); at >= 0; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
+    }
+    if (jump && this.matches.length > 0) {
+      // Start from the first match at or below the top of the view, so typing does not throw the reader far away.
+      const top = Math.floor(this.scrollY / (this.lineH || 1));
+      const at = this.matches.findIndex((m) => m.line >= top);
+      this.showMatch(at >= 0 ? at : 0);
+    }
+  }
+
+  private showMatch(index: number): void {
+    const n = this.matches.length;
+    if (n === 0 || !this.doc) return;
+    this.matchIndex = ((index % n) + n) % n;
+    const m = this.matches[this.matchIndex];
+    this.layout();
+    const y = m.line * this.lineH;
+    if (y < this.scrollY || y + this.lineH > this.scrollY + this.codeViewH()) this.scrollY = y - Math.round(this.codeViewH() / 3);
+    const line = this.doc.lines[m.line];
+    const x0 = this.colToX(line, m.col), x1 = this.colToX(line, m.col + this.findQuery.length);
+    if (x0 < this.scrollX || x1 > this.scrollX + this.codeViewW() - this.px(40)) this.scrollX = x0 - this.px(80);
+    this.clampScroll();
+  }
+
+  private closeFind(): void {
+    this.findOpen = false;
+    this.matches = [];
+    this.matchIndex = -1;
+    if (this.focus === 'find') this.focus = 'code';
+  }
+
+  private findField(): { x: number; y: number; w: number; h: number } {
+    const w = Math.min(this.px(280), Math.max(this.px(120), this.w - this.codeX - this.px(32)));
+    const h = this.px(26);
+    return { x: this.w - w - this.px(10), y: Math.round((this.barH - h) / 2), w, h };
   }
 
   private updateTitle(): void {
@@ -255,6 +319,16 @@ export class App {
       if (this.sideVisible) this.drawTree();
       if (this.doc) this.drawCode();
       else this.drawEmpty();
+    }
+
+    if (this.dropping) {
+      const t = this.px(3);
+      const L = this.chrome;
+      L.rect(0, 0, this.w, this.h, C.accent, 0.1);
+      L.rect(0, 0, this.w, t, C.accent);
+      L.rect(0, this.h - t, this.w, t, C.accent);
+      L.rect(0, t, t, this.h - t * 2, C.accent);
+      L.rect(this.w - t, t, t, this.h - t * 2, C.accent);
     }
 
     this.side.end();
@@ -431,9 +505,23 @@ export class App {
       const numRight = textLeft - this.px(16);
       const originX = textLeft + this.px(4) - this.scrollX;
 
+      // First match on or after the first visible line (matches are in document order).
+      let mi = 0;
+      if (this.matches.length > 0) {
+        let lo = 0, hi = this.matches.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (this.matches[mid].line < first) lo = mid + 1; else hi = mid; }
+        mi = lo;
+      }
+      const qn = this.findQuery.length;
+
       for (let i = first; i < last; i++) {
         const y = this.codeTop + i * this.lineH - this.scrollY;
         const line = doc.lines[i];
+
+        for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
+          const mx0 = this.colToX(line, this.matches[mi].col), mx1 = this.colToX(line, this.matches[mi].col + qn);
+          L.rect(originX + mx0, y + 1, mx1 - mx0, this.lineH - 2, C.match, mi === this.matchIndex ? 0.6 : 0.22, this.px(3));
+        }
 
         if (sel && i >= sel[0].line && i <= sel[1].line) {
           const sx = i === sel[0].line ? this.colToX(line, sel[0].col) : 0;
@@ -474,12 +562,25 @@ export class App {
     B.rect(x0, this.barH - 1, this.w - x0, 1, C.line);
     const parts = this.relativePath();
     const ty = this.uiTop(0, this.barH, FONT_UI);
-    const limit = this.w - this.px(16);
+    const limit = (this.findOpen ? this.findField().x : this.w) - this.px(16);
     let x = x0 + this.px(16);
     for (let i = 0; i < parts.length; i++) {
       const lastPart = i === parts.length - 1;
       x = B.text(FONT_UI, parts[i], x, ty, lastPart ? C.bright : C.dim, 1, limit);
       if (!lastPart) x = B.text(FONT_UI, '  ›  ', x, ty, C.faint, 1, limit);
+    }
+
+    if (this.findOpen) {
+      const f = this.findField();
+      const active = this.focus === 'find';
+      B.rect(f.x, f.y, f.w, f.h, active ? C.accent : C.line, 1, this.px(6));
+      B.rect(f.x + 1, f.y + 1, f.w - 2, f.h - 2, C.field, 1, this.px(5));
+      const count = this.findQuery ? `${this.matchIndex + 1}/${this.matches.length}` : '';
+      const countW = count ? B.measure(FONT_UI, count) + this.px(10) : 0;
+      const fy = this.uiTop(f.y, f.h, FONT_UI);
+      const end = B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, f.x + f.w - countW - this.px(8));
+      if (active) B.rect(end + 1, f.y + this.px(6), Math.max(1, this.px(1)), f.h - this.px(12), C.bright);
+      if (count) B.text(FONT_UI, count, f.x + f.w - countW, fy, this.matches.length ? C.dim : 0xf85149);
     }
 
     const v = this.codeBarV();
@@ -574,6 +675,7 @@ export class App {
       return;
     }
     if (this.overDivider(x)) { this.drag = 'divider'; return; }
+    if (this.findOpen && this.doc && this.inRect(this.findField(), x, y)) { this.focus = 'find'; return; }
     const tb = this.treeBar();
     if (this.sideVisible && this.inRect(tb, x, y, this.px(4))) { this.drag = 'treeBar'; this.dragOffset = y - tb!.y; return; }
     const vb = this.codeBarV();
@@ -636,7 +738,32 @@ export class App {
 
   key(name: string, mods: number): void {
     this.layout();
-    if ((mods & MOD_CMD) !== 0) return;
+    if ((mods & MOD_CMD) !== 0) {
+      if (this.doc && this.focus !== 'tree') {
+        if (name === 'ArrowUp') this.scrollY = 0;
+        else if (name === 'ArrowDown') this.scrollY = this.codeContentH();
+        this.clampScroll();
+      }
+      return;
+    }
+    if (this.focus === 'find') {
+      if (name === 'Escape') this.closeFind();
+      else if (name === 'Enter') this.showMatch(this.matchIndex + ((mods & MOD_SHIFT) !== 0 ? -1 : 1));
+      else if (name === 'Tab') this.focus = 'code';
+      else if (name === 'Backspace') {
+        const q = this.findQuery;
+        const cut = q.length > 1 && q.charCodeAt(q.length - 1) >= 0xdc00 && q.charCodeAt(q.length - 1) < 0xe000 ? 2 : 1;
+        this.findQuery = q.slice(0, -cut);
+        this.search(true);
+      } else {
+        const ch = name === 'Space' ? ' ' : name;
+        if ([...ch].length === 1 && ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127) {
+          this.findQuery += ch;
+          this.search(true);
+        }
+      }
+      return;
+    }
     if (this.focus === 'tree' && this.tree.root && this.sideVisible) {
       const rows = this.tree.rows;
       const cur = this.treeCursor;
@@ -676,7 +803,7 @@ export class App {
     else if (name === 'Home') this.scrollY = 0;
     else if (name === 'End') this.scrollY = this.codeContentH();
     else if (name === 'Tab' && this.sideVisible) this.focus = 'tree';
-    else if (name === 'Escape') this.selA = this.selB = null;
+    else if (name === 'Escape') { if (this.findOpen) this.closeFind(); else this.selA = this.selB = null; }
     this.clampScroll();
   }
 
@@ -700,6 +827,15 @@ export class App {
       this.selB = { line: lines.length - 1, col: lines[lines.length - 1].length };
     } else if (id === CMD_TOGGLE_SIDEBAR) {
       this.sideVisible = !this.sideVisible;
+      if (!this.sideVisible && this.focus === 'tree' && this.doc) this.focus = 'code';
+    } else if (id === CMD_FIND && this.doc && !this.doc.notice) {
+      const picked = this.selectedText();
+      if (picked && !picked.includes('\n')) this.findQuery = picked;
+      this.findOpen = true;
+      this.focus = 'find';
+      this.search(true);
+    } else if ((id === CMD_FIND_NEXT || id === CMD_FIND_PREVIOUS) && this.findOpen) {
+      this.showMatch(this.matchIndex + (id === CMD_FIND_NEXT ? 1 : -1));
     }
   }
 
