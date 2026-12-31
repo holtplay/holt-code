@@ -14,6 +14,7 @@ import {
   languageFor, tokenizeLine,
 } from './syntax.ts';
 import { outline, type Sym } from './outline.ts';
+import { partnerOf } from './pair.ts';
 import { TAB, WrapMap, rowOfCol, type Rows } from './wrap.ts';
 
 export interface HostApp {
@@ -249,6 +250,11 @@ export class App {
   private menuPick = -1;
   /** A line picked out by going to it; -1 for none. */
   private markLine = -1;
+  /** The bracket that was pressed and the one that goes with it, while the press is all there is of a selection. */
+  private pairA: Pos | null = null;
+  private pairB: Pos | null = null;
+  private pairAt: Pos | null = null;
+  private pairDoc: Document | null = null;
   /** Where the view was when the go-to-line field opened, to return to on Escape. */
   private lineFrom = 0;   // as top() gives it
   private lineFromX = 0;
@@ -746,6 +752,7 @@ export class App {
 
   /** Put the shown tab's view away with it. */
   private stash(): void {
+    this.pairA = this.pairB = null;   // the mark of a bracket does not outlast leaving the file
     const t = this.tabs[this.tabAt];
     if (!t) return;
     t.scrollX = this.scrollX;
@@ -2384,8 +2391,11 @@ export class App {
     return cells * this.cell;
   }
 
-  /** The character index at x within row `r` of a line's rows. */
-  private xToCol(line: string, rows: Rows, r: number, x: number): number {
+  /**
+   * The character index at x within row `r` of a line's rows: the gap between characters that is nearest, or
+   * with `on` the character that x is on, -1 past the last one of the row.
+   */
+  private xToCol(line: string, rows: Rows, r: number, x: number, on = false): number {
     const cellW = this.cell;
     const end = r + 1 < rows.starts.length ? rows.starts[r + 1] : line.length;
     const base = rows.cells[r] - (r > 0 ? rows.indent : 0);
@@ -2399,11 +2409,11 @@ export class App {
         if (cp >= 0xd800 && cp < 0xdc00 && k + 1 < line.length) { cp = line.codePointAt(k)!; extra = 1; }
         width = cp < 32 ? 0 : this.atlas.get(FONT_CODE, cp).advance / cellW;
       }
-      if (x < (cells - base + width / 2) * cellW) return k;
+      if (x < (cells - base + (on ? width : width / 2)) * cellW) return k;
       cells += width;
       k += extra;
     }
-    return end;
+    return on ? -1 : end;
   }
 
   /**
@@ -2473,6 +2483,13 @@ export class App {
       const qn = this.findQuery.length;
       // The word that is selected is marked wherever else it stands in view.
       const echo = this.drag === 'select' ? '' : this.wordSelected(sel);
+      // The pressed bracket and its partner, for as long as nothing else has been selected since.
+      const at = this.pairAt, sa = this.selA, sb = this.selB;
+      let pa: Pos | null = null, pb: Pos | null = null;
+      if (at && sa && sb && this.pairDoc === doc && sa.line === at.line && sa.col === at.col && sb.line === at.line && sb.col === at.col) {
+        pa = this.pairA;
+        pb = this.pairB;
+      }
 
       for (let i = first; i < doc.lines.length; i++) {
         const row0 = map.firstRow(i);
@@ -2516,6 +2533,11 @@ export class App {
               L.rect(originX + cells * cellW, y0 + 1, (wide - cells) * cellW, lineH - 2, C.selection, 0.45, this.px(3));
             } else this.band(line, rows, at, end, false, r0, r1, y0, originX, 1, C.selection, 0.45, this.px(3));
           }
+        }
+
+        if (pa && pb) {
+          if (i === pa.line) this.band(line, rows, pa.col, pa.col + 1, false, r0, r1, y0, originX, 1, C.accent, 0.4, this.px(3));
+          if (i === pb.line) this.band(line, rows, pb.col, pb.col + 1, false, r0, r1, y0, originX, 1, C.accent, 0.4, this.px(3));
         }
 
         for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
@@ -2634,7 +2656,7 @@ export class App {
     return !!this.doc && this.doc.isText && !this.previewing && x >= this.codeX + this.gutterW && y >= this.codeTop;
   }
 
-  private posAt(x: number, y: number): Pos {
+  private posAt(x: number, y: number, on = false): Pos {
     const doc = this.doc!;
     const map = this.map;
     const row = Math.max(0, Math.min(map.rows - 1, Math.floor((y - this.codeTop + this.scrollY) / this.lineH)));
@@ -2642,7 +2664,7 @@ export class App {
     const rows = map.rowsIn(line);
     const r = Math.max(0, Math.min(rows.starts.length - 1, row - map.firstRow(line)));
     const tx = x - (this.codeX + this.gutterW + this.px(4)) + this.scrollX;
-    return { line, col: this.xToCol(doc.lines[line], rows, r, tx) };
+    return { line, col: this.xToCol(doc.lines[line], rows, r, tx, on) };
   }
 
   pointer(kind: number, x: number, y: number, button: number, clicks: number, mods: number): void {
@@ -2837,19 +2859,31 @@ export class App {
       this.markLine = -1;
       const doc = this.doc!;
       const p = this.posAt(x, y);
+      const on = this.posAt(x, y, true).col;   // the character under the pointer, which is what a press is on
+      this.pairA = this.pairB = null;
       if (clicks >= 3) {
         this.selA = { line: p.line, col: 0 };
         this.selB = p.line + 1 < doc.lines.length ? { line: p.line + 1, col: 0 } : { line: p.line, col: doc.lines[p.line].length };
       } else if (clicks === 2) {
         const line = doc.lines[p.line];
         const word = isWordCode;
-        let a = Math.min(p.col, Math.max(0, line.length - 1)), b = a;
+        let a = Math.min(on >= 0 ? on : p.col, Math.max(0, line.length - 1)), b = a;
+        // A bracket takes all that it holds, up to and with the one that goes with it.
+        const other = partnerOf(doc, p.line, a);
         if (line.length > 0 && word(line.charCodeAt(a))) {
           while (a > 0 && word(line.charCodeAt(a - 1))) a--;
           while (b < line.length && word(line.charCodeAt(b))) b++;
         } else if (line.length > 0) b = a + 1;
-        this.selA = { line: p.line, col: a };
-        this.selB = { line: p.line, col: b };
+        if (other && (other.line > p.line || (other.line === p.line && other.col > a))) {
+          this.selA = { line: p.line, col: a };
+          this.selB = { line: other.line, col: other.col + 1 };
+        } else if (other) {
+          this.selA = { line: other.line, col: other.col };
+          this.selB = { line: p.line, col: b };
+        } else {
+          this.selA = { line: p.line, col: a };
+          this.selB = { line: p.line, col: b };
+        }
       } else if ((mods & MOD_SHIFT) !== 0 && this.selA) {
         this.selB = p;
         this.drag = 'select';
@@ -2857,6 +2891,13 @@ export class App {
         this.selA = p;
         this.selB = p;
         this.drag = 'select';
+        const other = on >= 0 ? partnerOf(doc, p.line, on) : null;
+        if (other) {
+          this.pairA = { line: p.line, col: on };
+          this.pairB = other;
+          this.pairAt = p;
+          this.pairDoc = doc;
+        }
       }
     }
   }
