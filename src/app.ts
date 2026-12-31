@@ -318,6 +318,7 @@ export class App {
       return;
     }
     const folder = parentOf(clean);
+    let joins = false;
     if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) {
       this.host.leaving();
       this.tree.open(folder);
@@ -328,9 +329,9 @@ export class App {
       this.index = null;
       this.host.opened(folder);
       this.recents = this.host.recent();
-      this.restore(this.host.session(folder));   // the file then joins the tabs the folder had
+      joins = this.restore(this.host.session(folder));   // the file then joins the tabs the folder had
     }
-    this.openFile(clean, 0, true);
+    this.openFile(clean, 0, true, joins);
     const row = this.tree.reveal(clean);
     if (row >= 0) {
       this.treeCursor = row;
@@ -342,7 +343,7 @@ export class App {
    * Show a file: in its own tab when it has one, else in the tab that is not kept, else in a new tab.
    * `visit` says how it enters the history: 0 as a new entry, 1 as a soft one, 2 not at all. `keep` makes its tab stay.
    */
-  private openFile(path: string, visit = 0, keep = false): void {
+  private openFile(path: string, visit = 0, keep = false, beside = false): void {
     // With nothing shown the history stands past its end; the file closed last, opened again, is that same entry.
     const past = this.history.length;
     if (visit !== 2 && past > 0 && this.historyAt === past && this.history[past - 1].path === path) this.historyAt--;
@@ -364,7 +365,7 @@ export class App {
       if (keep) this.tabs[at].kept = true;
     } else {
       const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, matchAt: -1, matchFor: '', kept: keep };
-      at = this.tabs.findIndex((t) => !t.kept);
+      at = beside ? -1 : this.tabs.findIndex((t) => !t.kept);   // `beside` leaves the tab that is not kept alone
       if (at >= 0) this.tabs[at] = tab;
       else {
         at = this.tabAt + 1;
@@ -754,7 +755,7 @@ export class App {
     const x = this.scrollX, y = this.scrollY;
     const was = this.matches[this.matchIndex];
     this.doc = this.read(doc.path);
-    this.menu = null;
+    if (this.menu && this.menu.path === doc.path) this.closeMenu();
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
     if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;

@@ -192,7 +192,8 @@ function frame(game: Game, timeMs: number): void {
 
 function openPath(path: string): void {
   app?.openPath(path);
-  remember(path);
+  // The folder, not the file it was opened by: the next start then brings back the folder's tabs as they were left.
+  remember((app && app.sessionFolder) || path);
 }
 
 function keyName(key: string): string {
