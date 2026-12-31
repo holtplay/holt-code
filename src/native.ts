@@ -171,7 +171,7 @@ const hostApp: HostApp = {
   readImage(path) { return readImage(path, 4096); },
   setCursor(kind) { win?.setCursor(CURSORS[kind] ?? 'default'); },
   openLink(url) {
-    if (!/^(https?:\/\/|mailto:)/i.test(url)) return;
+    if (!/^(https?:\/\/[^\s\u0000-\u001f\u007f]+|mailto:[^\s\u0000-\u001f\u007f]+)$/i.test(url)) return;
     const child = spawn('/usr/bin/open', [url], { detached: true, stdio: 'ignore' });
     child.on('error', () => { /* nowhere to say so */ });
     child.unref();

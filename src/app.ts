@@ -292,6 +292,8 @@ export class App {
   private preview = false;
   private page: Page | null = null;
   private pageBlocks: Block[] = [];
+  /** The runs of the page that show a source line as it is written, by line. */
+  private pageLines = new Map<number, Run[]>();
   private pageOf: Document | null = null;
   private pageKey = '';
   private hoverLink = '';
@@ -385,7 +387,6 @@ export class App {
     this.layout();
     const top = this.top();
     this.preview = on;
-    this.selA = this.selB = null;
     this.markLine = -1;
     this.hoverLink = '';
     this.layout();
@@ -594,7 +595,7 @@ export class App {
       path = this.doc.path;
       if (this.doc.isText && y >= this.codeTop) {
         if (this.selection()) items.push({ label: '拷贝', id: M_COPY });
-        items.push({ label: '全选', id: M_SELECT_ALL }, { label: '', id: 0 });
+        if (!this.previewing) items.push({ label: '全选', id: M_SELECT_ALL }, { label: '', id: 0 });
       }
       items.push(...about);
     } else return;
@@ -941,17 +942,26 @@ export class App {
       // (By row: a folded line can be taller than the pane, with its start far above it.)
       const top = Math.ceil(this.scrollY / (this.lineH || 1));   // the first row that is wholly in view
       const map = this.map;
-      const paged = this.previewing;
-      const topLine = paged ? Math.ceil(this.top()) : 0;
+      const paged = this.previewing && !!this.page;
       let lo = 0, hi = this.matches.length;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
         const m = this.matches[mid];
-        if (paged ? m.line < topLine : map.firstRow(m.line) + rowOfCol(map.rowsIn(m.line), m.col) < top) lo = mid + 1; else hi = mid;
+        // On a page: by where the match is set, which a line number alone does not tell within a paragraph.
+        if (paged ? this.matchBox(m).y < this.scrollY : map.firstRow(m.line) + rowOfCol(map.rowsIn(m.line), m.col) < top) lo = mid + 1; else hi = mid;
       }
       const at = lo < this.matches.length ? lo : -1;
       this.showMatch(at >= 0 ? at : 0);
     }
+  }
+
+  /** Where a match is on the page: the run that holds its first character, or just its line when the page leaves it out. */
+  private matchBox(m: { line: number; col: number }): { y: number; h: number } {
+    const runs = this.pageLines.get(m.line);
+    if (runs) {
+      for (const r of runs) if (r.col <= m.col && m.col < r.col + r.text.length) return { y: r.y, h: r.h };
+    }
+    return { y: this.page ? Math.round(yOfLine(this.page, m.line)) : 0, h: this.lineH };
   }
 
   private showMatch(index: number): void {
@@ -962,10 +972,7 @@ export class App {
     this.layout();
     if (this.previewing && this.page) {
       // On a page the match is in the run that holds its first character; text the page leaves out has only its line.
-      let y = Math.round(yOfLine(this.page, m.line)), h = this.lineH;
-      for (const r of this.page.runs) {
-        if (r.line === m.line && r.col >= 0 && r.col <= m.col && m.col < r.col + r.text.length) { y = r.y; h = r.h; break; }
-      }
+      const { y, h } = this.matchBox(m);
       if (y < this.scrollY || y + h > this.scrollY + this.codeViewH()) this.scrollY = y - Math.round(this.codeViewH() / 3);
       this.clampScroll();
       return;
@@ -1049,6 +1056,7 @@ export class App {
     if (!this.canPreview) return null;
     const side = this.px(24);
     const right = this.findOpen ? this.findField().x - this.px(8) : this.w - this.px(10);
+    if (right - side < this.codeX + this.px(60)) return null;   // no room for it in a very narrow pane
     return { x: right - side, y: this.tabH + Math.round((this.barH - side) / 2), w: side, h: side };
   }
 
@@ -1158,6 +1166,7 @@ export class App {
       this.page = null;
       this.pageOf = null;
       this.pageBlocks = [];
+      this.pageLines.clear();
       return;
     }
     const doc = this.doc!;
@@ -1173,7 +1182,7 @@ export class App {
       advance: (face, cp) => {
         if (face === F_CODE) return cp < 0x530 ? this.cell : isWide(cp) || cp >= 0x1f000 ? this.cell * 2 : this.atlas.get(FONT_CODE, cp).advance;
         const font = FACE_FONT[face];
-        return isWide(cp) ? fonts[font].px : this.atlas.get(font, cp).advance;
+        return isWide(cp) || cp >= 0x1f000 ? fonts[font].px : this.atlas.get(font, cp).advance;
       },
     };
     if (this.pageOf !== doc) this.pageBlocks = parse(doc.lines);
@@ -1188,6 +1197,12 @@ export class App {
     }, doc.lines.length);
     this.pageOf = doc;
     this.pageKey = key;
+    this.pageLines.clear();
+    for (const r of this.page.runs) {
+      if (r.col < 0) continue;
+      const at = this.pageLines.get(r.line);
+      if (at) at.push(r); else this.pageLines.set(r.line, [r]);
+    }
     if (top >= 0) this.scrollY = Math.round(yOfLine(this.page, top));
   }
 
@@ -1195,7 +1210,7 @@ export class App {
   private runAt(x: number, y: number): Run | null {
     const page = this.page;
     if (!page || !this.previewing || x < this.codeX || y < this.codeTop) return null;
-    const px = x - this.pageX(), py = y - this.codeTop + this.scrollY;
+    const px = x - this.pageX() + this.scrollX, py = y - this.codeTop + this.scrollY;
     const runs = page.runs;
     let lo = 0, hi = runs.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= py) lo = mid + 1; else hi = mid; }
@@ -1211,7 +1226,11 @@ export class App {
   private follow(link: string): void {
     const doc = this.doc;
     if (!doc || !link) return;
-    if (/^(https?:\/\/|mailto:)/i.test(link)) { this.host.openLink(link); return; }
+    if (/^(https?:\/\/|mailto:)/i.test(link)) {
+      // Only what is plainly an address goes to the system: no spaces, no control characters.
+      if (/^(https?:\/\/[^\s\u0000-\u001f\u007f]+|mailto:[^\s\u0000-\u001f\u007f]+)$/i.test(link)) this.host.openLink(link);
+      return;
+    }
     if (/^[a-z][a-z0-9+.-]*:/i.test(link)) return;   // no other kind of address is opened
     const hash = link.indexOf('#');
     let path = (hash >= 0 ? link.slice(0, hash) : link).replace(/\?.*$/, '');
@@ -1265,7 +1284,12 @@ export class App {
   private codeContentW(): number {
     const box = this.pictureBox();
     if (box) return box.w + this.px(48);
-    if (this.map.cols || this.previewing) return 0;   // folded text and pages have nothing to the side
+    if (this.previewing) {
+      // A page fits its pane, unless a table in it could not be made to: then it can be moved sideways.
+      const page = this.page;
+      return page && page.width > this.pageW() ? page.width + (this.pageX() - this.codeX) * 2 : 0;
+    }
+    if (this.map.cols) return 0;   // folded text has nothing to the side
     return (this.doc ? this.doc.maxColumns : 0) * this.cell + this.px(80);
   }
 
@@ -1741,7 +1765,8 @@ export class App {
     if (at >= 0) this.showMatch(at);
     else {
       this.layout();
-      this.scrollY = this.map.firstRow(Math.min(hit.line, this.doc.lines.length - 1)) * this.lineH - Math.round(this.codeViewH() / 3);
+      const line = Math.min(hit.line, this.doc.lines.length - 1);
+      this.scrollY = (this.previewing ? this.yOfTop(line) : this.map.firstRow(line) * this.lineH) - Math.round(this.codeViewH() / 3);
       this.clampScroll();
     }
   }
@@ -1965,7 +1990,7 @@ export class App {
   /** A Markdown file as a page: the boxes, then the text, with the matches of find marked where the page shows them. */
   private drawPage(page: Page): void {
     const L = this.codeL;
-    const x0 = this.pageX(), y0 = this.codeTop - Math.round(this.scrollY);
+    const x0 = this.pageX() - Math.round(this.scrollX), y0 = this.codeTop - Math.round(this.scrollY);
     const top = this.scrollY, bottom = this.scrollY + this.codeViewH();
     for (const b of page.boxes) {
       if (b.y + b.h < top || b.y > bottom) continue;
@@ -1982,6 +2007,13 @@ export class App {
         if (b.kind === B_BOX) L.rect(x + edge, y + edge, b.w - edge * 2, b.h - edge * 2, C.code, 1, this.px(2));
         else L.rect(x + b.w * 0.28, y + b.h * 0.28, b.w * 0.44, b.h * 0.44, C.code, 1, this.px(1));
       }
+    }
+    if (this.markLine >= 0) {
+      // The line gone to: a bar in the margin beside it.
+      const box = this.matchBox({ line: this.markLine, col: 0 });
+      const lineRuns = this.pageLines.get(this.markLine);
+      const my = lineRuns && lineRuns.length ? lineRuns[0].y : box.y, mh = lineRuns && lineRuns.length ? lineRuns[0].h : box.h;
+      L.rect(x0 - this.px(14), y0 + my + this.px(3), this.px(3), mh - this.px(6), C.accent, 1, this.px(1.5));
     }
     const runs = page.runs;
     let lo = 0, hi = runs.length;
@@ -2039,6 +2071,7 @@ export class App {
 
   /** Selection with the earlier end first, or null. */
   private selection(): [Pos, Pos] | null {
+    if (this.previewing) return null;   // a page shows none, so there is none to copy or to search for
     const a = this.selA, b = this.selB;
     if (!a || !b || (a.line === b.line && a.col === b.col)) return null;
     return a.line < b.line || (a.line === b.line && a.col < b.col) ? [a, b] : [b, a];
@@ -2313,6 +2346,8 @@ export class App {
       this.hoverButton = false;
       this.hoverHead = false;
       this.hoverTab = -1;
+      this.hoverEye = false;
+      this.hoverLink = '';
       this.menuPick = -1;
       if (!this.tree.root) {
         this.pick = -1;

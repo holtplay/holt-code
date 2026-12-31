@@ -56,9 +56,24 @@ interface Source {
   cols: number[];
 }
 
-function isWordChar(c: number): boolean {
-  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c > 127;
+/** Whether the character at an index is a letter or a digit of any script. */
+function isWordChar(s: string, i: number): boolean {
+  if (i < 0 || i >= s.length) return false;
+  const c = s.charCodeAt(i);
+  if (c < 128) return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+  return /[\p{L}\p{N}]/u.test(String.fromCodePoint(s.codePointAt(i)!));
 }
+function isPunct(ch: string | undefined): boolean {
+  return ch !== undefined && /[!-\/:-@\[-`{-~\u3000-\u303f\uff00-\uff0f\uff1a-\uff20\u2010-\u2027]/.test(ch);
+}
+function isSpace(ch: string | undefined): boolean {
+  return ch === undefined || ch === ' ' || ch === '\n' || ch === '\t';
+}
+
+/** How far a mark looks for the one that closes it. Marks further apart than this are text; it also bounds the work on a file that is not prose. */
+const REACH = 4000;
+/** The tags of HTML that are dropped from the page; anything else in angle brackets is text (Map<string, number>). */
+const TAGS = new Set('a abbr b blockquote br center code dd del details div dl dt em h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p picture pre q s samp small source span strike strong sub summary sup table tbody td tfoot th thead tr tt u ul var video'.split(' '));
 
 /** The inline marks of a stretch of text: emphasis, code, links, pictures (shown by their description). */
 export function inline(src: Source, refs: Map<string, string>): Span[] {
@@ -68,7 +83,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
   const where = (i: number): [number, number] => {
     while (part + 1 < src.starts.length && src.starts[part + 1] <= i) part++;
     while (part > 0 && src.starts[part] > i) part--;
-    return [src.lines[part], src.cols[part] + i - src.starts[part]];
+    return [src.lines[part], src.cols[part] < 0 ? -1 : src.cols[part] + i - src.starts[part]];
   };
   const push = (text: string, at: number, st: Style, code = false, own = true): void => {
     if (!text) return;
@@ -79,16 +94,20 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
       last.text += text;
       return;
     }
-    out.push({ text, bold: st.bold, italic: st.italic, code, strike: st.strike, link: st.link, line, col: own ? col : -1 });
+    out.push({ text, bold: st.bold, italic: st.italic, code, strike: st.strike, link: st.link, line, col: own && col >= 0 ? col : -1 });
   };
 
   /** The end of a run of `ch` of length n that closes one opened at `from`; -1 when there is none. */
   const closer = (ch: string, n: number, from: number, end: number): number => {
     const mark = ch.repeat(n);
+    end = Math.min(end, from + REACH);
+    let ticks = 0, counted = from;   // backticks between `from` and the candidate: odd means it is inside code
     for (let j = s.indexOf(mark, from); j >= 0 && j < end; j = s.indexOf(mark, j + 1)) {
+      for (; counted < j; counted++) if (s.charCodeAt(counted) === 96) ticks++;
+      if (ticks % 2 === 1) continue;
       if (s[j - 1] === '\\') continue;
       if (s[j - 1] === ' ' || s[j - 1] === '\n') continue;          // a closer hugs the text before it
-      if (ch === '_' && isWordChar(s.charCodeAt(j + n))) continue;   // snake_case is not emphasis
+      if (ch === '_' && isWordChar(s, j + n)) continue;             // snake_case is not emphasis
       if (n === 1 && (s[j + 1] === ch || s[j - 1] === ch)) { j += 1; continue; }
       return j;
     }
@@ -103,10 +122,13 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
       while (a < to) {
         let b = s.indexOf('\n', a);
         if (b < 0 || b >= to) b = to;
-        push(s.slice(a, b), a, st);
+        // The end of a line is a space, or a break when the line ends in two spaces or a backslash (which is not shown).
+        const slash = b < to && b > a && s[b - 1] === '\\';
+        const hard = b < to && (slash || (b >= 2 && s[b - 1] === ' ' && s[b - 2] === ' '));
+        let stop = slash ? b - 1 : b;
+        if (hard) while (stop > a && s[stop - 1] === ' ') stop--;
+        push(s.slice(a, stop), a, st);
         if (b < to) {
-          // The end of a line is a space, or a break when the line ends in two spaces or a backslash.
-          const hard = (b >= 2 && s[b - 1] === ' ' && s[b - 2] === ' ') || s[b - 1] === '\\';
           push(hard ? '\n' : ' ', -1, st, false, false);
           b++;
         }
@@ -157,7 +179,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
             continue;
           }
           const tag = /^\/?([a-zA-Z][a-zA-Z0-9]*)(\s[^>]*)?\/?$/.exec(body);
-          if (tag) {
+          if (tag && TAGS.has(tag[1].toLowerCase())) {
             // The page has no HTML: a tag goes, a line break breaks, a picture leaves its description.
             flush(i);
             const name = tag[1].toLowerCase();
@@ -192,7 +214,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
         const open = c === '!' ? i + 1 : i;
         // The matching bracket, counting the ones inside.
         let depth = 0, close = -1;
-        for (let j = open; j < end; j++) {
+        for (let j = open, stop = Math.min(end, open + REACH); j < stop; j++) {
           if (s[j] === '\\') { j++; continue; }
           if (s[j] === '[') depth++;
           else if (s[j] === ']' && --depth === 0) { close = j; break; }
@@ -201,13 +223,15 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
           let to = '', after = close + 1;
           if (s[after] === '(') {
             let paren = 0, stop = -1;
-            for (let j = after; j < end; j++) {
+            for (let j = after, far = Math.min(end, after + REACH); j < far; j++) {
               if (s[j] === '(') paren++;
               else if (s[j] === ')' && --paren === 0) { stop = j; break; }
             }
             if (stop > 0) {
-              to = s.slice(after + 1, stop).trim().replace(/\s+["'(].*$/, '').replace(/^<|>$/g, '');
-              after = stop + 1;
+              const raw = s.slice(after + 1, stop).trim();
+              to = raw.startsWith('<') ? raw.replace(/^<([^>]*)>.*$/s, '$1') : raw.replace(/\s+["'(].*$/s, '');
+              // An address has no spaces unless it is written in angle brackets: fn[0](a, b) is not a link.
+              after = !raw.startsWith('<') && /\s/.test(to) ? -1 : stop + 1;
             } else after = -1;
           } else if (s[after] === '[') {
             const stop = s.indexOf(']', after);
@@ -221,18 +245,24 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
           if (after > 0) {
             flush(i);
             const before = out.length;
-            walk(open + 1, close, { ...st, link: to || st.link });
+            // A picture inside a link (a badge) leads where the link leads.
+            walk(open + 1, close, { ...st, link: c === '!' ? st.link || to : to || st.link });
             // A picture with no description still shows that it is there.
-            if (c === '!' && out.length === before) push(to.split('/').pop() || to, -1, { ...st, link: to }, false, false);
+            if (c === '!' && out.length === before) push(to.split('/').pop() || to, -1, { ...st, link: st.link || to }, false, false);
             i = after; plain = i;
             continue;
           }
         }
       }
-      if (c === 'h' && (s.startsWith('https://', i) || s.startsWith('http://', i)) && !st.link && (i === 0 || !isWordChar(s.charCodeAt(i - 1)))) {
-        let j = i;
-        while (j < end && !/[\s<>]/.test(s[j])) j++;
-        while (j > i && /[.,;:!?)\]'"*_]/.test(s[j - 1])) j--;
+      if (c === 'h' && (s.startsWith('https://', i) || s.startsWith('http://', i)) && !st.link && !isWordChar(s, i - 1)) {
+        let j = i, opened = 0;
+        while (j < end && !/[\s<>]/.test(s[j])) { if (s[j] === '(') opened++; j++; }
+        // Punctuation at the end belongs to the sentence; a bracket does only when the address did not open it.
+        for (; j > i; j--) {
+          const last = s[j - 1];
+          if (last === ')' && opened > 0) { let shut = 0; for (let k = i; k < j; k++) if (s[k] === ')') shut++; if (shut <= opened) break; }
+          if (!/[.,;:!?)\]'"*_]/.test(last)) break;
+        }
         flush(i);
         push(s.slice(i, j), i, { ...st, link: s.slice(i, j) });
         i = j; plain = i;
@@ -241,8 +271,9 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
       if (c === '*' || c === '_' || c === '~') {
         let n = 1;
         while (s[i + n] === c) n++;
-        const next = s[i + n];
-        const opens = next !== undefined && next !== ' ' && next !== '\n' && !(c === '_' && i > 0 && isWordChar(s.charCodeAt(i - 1)));
+        const next = s[i + n], before = i > 0 ? s[i - 1] : undefined;
+        // A mark opens when text follows it; before punctuation, only when it does not hang on a word (find*, x).
+        const opens = !isSpace(next) && (!isPunct(next) || isSpace(before) || isPunct(before)) && !(c === '_' && isWordChar(s, i - 1));
         if (opens && (c !== '~' || n === 2)) {
           const use = c === '~' ? 2 : n >= 3 ? 3 : n;
           const j = closer(c, use, i + n, end);
@@ -274,7 +305,7 @@ export function inline(src: Source, refs: Map<string, string>): Span[] {
 }
 
 const RULE = /^ {0,3}([-*_])( *\1){2,} *$/;
-const FENCE = /^( {0,3})(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+const FENCE = /^( *)(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
 const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
 const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const TABLE_RULE = /^ *\|?( *:?-+:? *\|)* *:?-+:? *\|? *$/;
@@ -309,7 +340,7 @@ export function parse(lines: string[]): Block[] {
   let inFence = '';
   for (const l of lines) {
     const f = FENCE.exec(l.replace(/^( {0,3}> ?)+/, ''));
-    if (f) {
+    if (f && (inFence || f[1].length < 12)) {
       if (!inFence) inFence = f[2][0];
       else if (f[2][0] === inFence && !f[3]) inFence = '';
       continue;
@@ -345,7 +376,10 @@ export function parse(lines: string[]): Block[] {
   for (let n = 0; n < lines.length; n++) {
     let line = lines[n];
     let col = 0;
-    if (line.includes('\t')) line = line.replace(/\t/g, '    ');
+    // A line with tabs is read with each as four spaces; its columns are then not the file's, and are not kept.
+    const tabbed = line.includes('\t');
+    if (tabbed) line = line.replace(/\t/g, '    ');
+    const colOf = (c: number): number => (tabbed ? -1 : c);
     // Quote marks come off the front; what is left is read as if it stood alone.
     let quote = 0;
     for (;;) {
@@ -374,20 +408,40 @@ export function parse(lines: string[]): Block[] {
       continue;
     }
     if (open && quote < open.quote && open.kind !== 'para') close();
+    if (open && quote > open.quote) close();   // a quote starts under a paragraph
+
+    // Front matter: the first lines, between two rules, are data. Shown as they are.
+    if (n === 0 && rest === '---' && quote === 0) {
+      let stop = -1;
+      for (let k = 1; k < lines.length && k < 400; k++) if (/^(---|\.\.\.)\s*$/.test(lines[k])) { stop = k; break; }
+      if (stop > 1) {
+        const b = block('code', 0, 0, 0);
+        b.lang = 'yaml';
+        b.codeLine = 1;
+        for (let k = 1; k < stop; k++) { b.code.push(lines[k]); b.codeCols.push(0); }
+        out.push(b);
+        n = stop;
+        continue;
+      }
+    }
 
     const fence = FENCE.exec(rest);
-    if (fence) {
+    // A fence may be indented as far as the text of the list it is in.
+    if (fence && fence[1].length <= (lists.length ? lists[lists.length - 1] + 3 : 3)) {
       close();
-      const b = block('code', n, quote, lists.length && fence[1].length >= lists[0] ? lists.length : 0);
+      let depth = 0;
+      for (const at of lists) if (fence[1].length >= at - 1) depth++;
+      const b = block('code', n, quote, depth);
       if (!b.depth) lists = [];
       b.lang = fence[3].toLowerCase();
       const indent = fence[1].length;
       const mark = fence[2];
       b.codeLine = n + 1;
       for (n++; n < lines.length; n++) {
-        let body = lines[n], base = 0;
-        for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; } }
-        const end = /^ {0,3}(`{3,}|~{3,}) *$/.exec(body);
+        let body = lines[n], base = 0, quoted = 0;
+        for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; quoted++; } }
+        if (quoted < quote) { n--; break; }   // the quote ended, and the code with it
+        const end = /^ *(`{3,}|~{3,}) *$/.exec(body);
         if (end && end[1][0] === mark[0] && end[1].length >= mark.length) break;
         let cut = 0;
         while (cut < indent && body[cut] === ' ') cut++;
@@ -405,7 +459,7 @@ export function parse(lines: string[]): Block[] {
       open = block('heading', n, quote, 0);
       open.level = head[1].length;
       const text = head[2] ?? '';
-      add(text, n, col + rest.indexOf(text, head[1].length));
+      add(text, n, colOf(col + rest.indexOf(text, head[1].length)));
       close();
       continue;
     }
@@ -424,7 +478,8 @@ export function parse(lines: string[]): Block[] {
     }
 
     const item = ITEM.exec(rest);
-    if (item && (item[4] !== '' || !open)) {
+    // In the middle of a paragraph only a bullet with text, or the number 1, starts a list: "in\n2011. It" does not.
+    if (item && (!open || open.kind !== 'para' || (item[4] !== '' && (!/\d/.test(item[2]) || /^1[.)]$/.test(item[2]))))) {
       const indent = item[1].length;
       // Deeper than the innermost list's text: a list inside it. Otherwise back out to the list it lines up with.
       while (lists.length > 0 && indent < lists[lists.length - 1] - 1 && !(lists.length === 1 && indent < 4)) lists.pop();
@@ -443,22 +498,22 @@ export function parse(lines: string[]): Block[] {
           text = text.slice(task[0].length);
           textCol += task[0].length;
         }
-        add(text, n, textCol);
+        add(text, n, colOf(textCol));
         continue;
       }
     }
 
     // A table: a row, then a row of dashes with as many columns.
-    if (!open && rest.includes('|') && n + 1 < lines.length) {
+    if (rest.includes('|') && n + 1 < lines.length) {
       let rule = lines[n + 1];
       for (let q = 0; q < quote; q++) rule = rule.replace(/^ {0,3}> ?/, '');
-      if (TABLE_RULE.test(rule) && rule.includes('-') && cells(rule).length === cells(rest).length) {
+      if (TABLE_RULE.test(rule) && rule.includes('-') && rule.includes('|') && cells(rule).length === cells(rest).length) {
+        close();   // a table may follow a line of text directly
         const b = block('table', n, quote, 0);
         lists = [];
         b.align = cells(rule).map((c) => (c.text.startsWith(':') && c.text.endsWith(':') ? 1 : c.text.endsWith(':') ? 2 : 0));
         const row = (text: string, at: number, base: number): Span[][] => {
-          const r = cells(text).map((c) => inline({ text: c.text, starts: [0], lines: [at], cols: [c.col < 0 ? 0 : base + c.col] }, refs)
-            .map((sp) => (c.col < 0 ? { ...sp, col: -1 } : sp)));
+          const r = cells(text).map((c) => inline({ text: c.text, starts: [0], lines: [at], cols: [c.col < 0 || base < 0 || lines[at].includes('\t') ? -1 : base + c.col] }, refs));
           while (r.length < b.align.length) r.push([]);
           return r.slice(0, b.align.length);
         };
@@ -480,7 +535,7 @@ export function parse(lines: string[]): Block[] {
     const lead = rest.length - rest.trimStart().length;
     if (open) {
       // More of the paragraph or item that is open.
-      add(rest.trimStart(), n, col + lead);
+      add(rest.trimStart(), n, colOf(col + lead));
       continue;
     }
     // Text that lines up under an item belongs to its list; anything else ends the lists.
@@ -503,7 +558,7 @@ export function parse(lines: string[]): Block[] {
       continue;
     }
     open = block('para', n, quote, lists.length);
-    add(rest.trimStart(), n, col + lead);
+    add(rest.trimStart(), n, colOf(col + lead));
   }
   close();
   return out;
@@ -543,6 +598,8 @@ export interface Page {
   runs: Run[];
   boxes: Box[];
   height: number;
+  /** How far to the right anything reaches: more than the width asked for when a table could not be made to fit. */
+  width: number;
   /** Where source lines are on the page: lines[i] is at ys[i]; both ascend. */
   lines: number[];
   ys: number[];
@@ -667,7 +724,7 @@ function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: 
 
 /** Set the blocks of a file as a page `width` wide. `tokens` colours the lines of a code block. */
 export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens, lineCount: number): Page {
-  const page: Page = { runs: [], boxes: [], height: 0, lines: [], ys: [] };
+  const page: Page = { runs: [], boxes: [], height: 0, width: 0, lines: [], ys: [] };
   const u = F.unit;
   const bodyH = F.lineH(F_BODY);
   const codeH = F.lineH(F_CODE);
@@ -695,7 +752,7 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
     const left = b.quote * quoteW + b.depth * Math.round(u * 26);
     const w = Math.max(Math.round(u * 80), width - left);
     const top = y;
-    mark(b.line, top);
+    mark(b.line, prev ? top : 0);   // the room above the first block belongs to it
 
     if (b.kind === 'heading') {
       const face = b.level === 1 ? F_H1 : b.level === 2 ? F_H2 : b.level === 3 ? F_H3 : F_BOLD;
@@ -738,9 +795,14 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
         let run: Run | null = null;
         if (text.length === 0) { y += codeH; continue; }
         for (let k = 0; k < text.length; ) {
-          let cp = text.codePointAt(k)!;
+          const cp = text.codePointAt(k)!;
           const n = cp > 0xffff ? 2 : 1;
-          if (cp === 9) cp = 32;
+          if (cp === 9) {
+            // A tab goes to the next stop, four cells apart.
+            const to = 4 - (used % 4);
+            px += to * codeW; used += to; k++; run = null;
+            continue;
+          }
           const a = F.advance(F_CODE, cp);
           const cellsOf = Math.max(1, Math.round(a / codeW));
           if (used + cellsOf > cols && used > 0) {
@@ -825,6 +887,7 @@ export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens
   mark(Math.max(lineCount, page.lines.length ? page.lines[page.lines.length - 1] + 1 : 1), page.height);
   // Flowing a table's cells puts later runs above earlier ones: order by place, so that a range of y is a range of runs.
   page.runs.sort((a, b) => a.y - b.y || a.x - b.x);
+  for (const b of page.boxes) if (b.x + b.w > page.width) page.width = b.x + b.w;
   return page;
 }
 
