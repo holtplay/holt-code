@@ -10,4 +10,4 @@
 
 ## Checking a change
 
-The app only builds on macOS. Every push runs `.github/workflows/build.yml` on a Mac runner: it builds tsn at the commit in `.tsn-version`, builds the app, renders the frames listed in `scripts/snapshots.sh`, and uploads the screenshots and the zipped app. Look at the screenshots before merging.
+The app only builds on macOS. Every pull request and every push to `main` runs `.github/workflows/build.yml` on a Mac runner: it builds tsn at the commit in `.tsn-version`, builds the app, renders the frames listed in `scripts/snapshots.sh`, and uploads the screenshots and the zipped app. Look at the screenshots before merging.

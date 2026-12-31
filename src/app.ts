@@ -175,6 +175,9 @@ export class App {
       if (readme >= 0) {
         this.treeCursor = readme;
         this.openFile(this.tree.rows[readme].path);
+      } else {
+        this.closeFind();
+        this.focus = 'tree';
       }
       return;
     }
@@ -194,7 +197,8 @@ export class App {
     this.scrollY = 0;
     this.selA = this.selB = null;
     this.updateTitle();
-    this.search(false);
+    if (this.doc.notice) this.closeFind();
+    else this.search(false);
   }
 
   /** Files are being dragged over the window (true) or have left it (false). */
@@ -208,10 +212,12 @@ export class App {
     this.matches = [];
     this.matchIndex = -1;
     const doc = this.doc;
-    const q = this.findQuery.toLowerCase();
+    // Columns must stay those of the original text, so only fold case where folding keeps the length.
+    const fold = (t: string) => { const low = t.toLowerCase(); return low.length === t.length ? low : t; };
+    const q = fold(this.findQuery);
     if (!this.findOpen || !doc || doc.notice || q.length === 0) return;
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
-      const line = doc.lines[i].toLowerCase();
+      const line = fold(doc.lines[i]);
       for (let at = line.indexOf(q); at >= 0; at = line.indexOf(q, at + q.length)) this.matches.push({ line: i, col: at });
     }
     if (jump && this.matches.length > 0) {
@@ -234,6 +240,12 @@ export class App {
     const x0 = this.colToX(line, m.col), x1 = this.colToX(line, m.col + this.findQuery.length);
     if (x0 < this.scrollX || x1 > this.scrollX + this.codeViewW() - this.px(40)) this.scrollX = x0 - this.px(80);
     this.clampScroll();
+  }
+
+  /** The next (1) or previous (-1) match; with none current, the first or the last. */
+  private stepMatch(dir: number): void {
+    if (this.matchIndex < 0) this.showMatch(dir > 0 ? 0 : this.matches.length - 1);
+    else this.showMatch(this.matchIndex + dir);
   }
 
   private closeFind(): void {
@@ -746,9 +758,10 @@ export class App {
       }
       return;
     }
+    if (!this.doc && this.tree.root && this.sideVisible) this.focus = 'tree';
     if (this.focus === 'find') {
       if (name === 'Escape') this.closeFind();
-      else if (name === 'Enter') this.showMatch(this.matchIndex + ((mods & MOD_SHIFT) !== 0 ? -1 : 1));
+      else if (name === 'Enter') this.stepMatch((mods & MOD_SHIFT) !== 0 ? -1 : 1);
       else if (name === 'Tab') this.focus = 'code';
       else if (name === 'Backspace') {
         const q = this.findQuery;
@@ -835,7 +848,7 @@ export class App {
       this.focus = 'find';
       this.search(true);
     } else if ((id === CMD_FIND_NEXT || id === CMD_FIND_PREVIOUS) && this.findOpen) {
-      this.showMatch(this.matchIndex + (id === CMD_FIND_NEXT ? 1 : -1));
+      this.stepMatch(id === CMD_FIND_NEXT ? 1 : -1);
     }
   }
 
