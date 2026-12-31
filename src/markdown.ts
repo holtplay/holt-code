@@ -1137,6 +1137,54 @@ export function spotAt(page: Page, F: Faces, px: number, py: number, under = fal
   return { seq: best.seq, off: t.length };
 }
 
+/**
+ * A place in the text of a page that does not depend on how the page is folded: in which block and cell, and how
+ * many characters that are not spaces come before it there. (A fold moves and drops only spaces.)
+ */
+export interface Anchor { block: number; cell: number; count: number }
+
+function inked(text: string, to: number): number {
+  let n = 0;
+  for (let i = 0; i < to; i++) { const c = text.charCodeAt(i); if (c !== 32 && c !== 9) n++; }
+  return n;
+}
+
+export function anchorOf(page: Page, at: Spot): Anchor | null {
+  const R = page.reading;
+  const r = R[at.seq];
+  if (!r) return null;
+  let count = inked(r.text, Math.min(at.off, r.text.length));
+  for (let i = at.seq - 1; i >= 0 && R[i].block === r.block; i--) if (R[i].cell === r.cell) count += inked(R[i].text, R[i].text.length);
+  return { block: r.block, cell: r.cell, count };
+}
+
+/**
+ * The place an anchor is at on a page of the same blocks. Among spaces it is the far end of them for the start of
+ * a selection (`after` false: just before the next character) and the near end for its end (just after the last).
+ */
+export function spotOfAnchor(page: Page, a: Anchor, after: boolean): Spot | null {
+  const R = page.reading;
+  let lo = 0, hi = R.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (R[mid].block < a.block) lo = mid + 1; else hi = mid; }
+  let seen = 0;
+  let last: Spot | null = null;
+  for (let i = lo; i < R.length && R[i].block === a.block; i++) {
+    const r = R[i];
+    if (r.cell !== a.cell) continue;
+    if (!last && after && a.count === 0) return { seq: i, off: 0 };
+    const t = r.text;
+    for (let k = 0; k < t.length; k++) {
+      const c = t.charCodeAt(k);
+      if (c === 32 || c === 9) continue;
+      if (!after && seen === a.count) return { seq: i, off: k };
+      seen++;
+      if (after && seen === a.count) return { seq: i, off: k + 1 };
+    }
+    last = { seq: i, off: t.length };
+  }
+  return last;
+}
+
 /** Which of two places comes first in reading: negative, zero or positive. */
 export function compareSpots(a: Spot, b: Spot): number {
   return a.seq - b.seq || a.off - b.off;
