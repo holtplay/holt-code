@@ -103,6 +103,8 @@ interface Tab {
   selA: Pos | null;
   selB: Pos | null;
   pictureZoom: number;
+  /** Which match of find was the current one; -1 for none. */
+  matchAt: number;
   kept: boolean;
 }
 
@@ -150,6 +152,7 @@ export class App {
   private markLine = -1;
   /** Where the view was when the go-to-line field opened, to return to on Escape. */
   private lineFrom = 0;
+  private lineFromX = 0;
   private sideW = 0;
   private sideVisible = true;
   private treeScroll = 0;
@@ -246,6 +249,8 @@ export class App {
       this.scrollX = Math.round(this.scrollX * ratio);
       this.scrollY = Math.round(this.scrollY * ratio);
       this.treeScroll = Math.round(this.treeScroll * ratio);
+      this.tabScroll = Math.round(this.tabScroll * ratio);
+      this.scaleTabs(ratio);
       this.applyFonts();
     }
   }
@@ -256,6 +261,7 @@ export class App {
     let clean = path;
     while (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1);
     this.switcher = false;
+    if (this.palette === 'line') this.lineBack();
     this.palette = null;
     this.pick = -1;
     this.hoverHead = false;
@@ -309,7 +315,7 @@ export class App {
     if (now && this.doc && visit !== 2) now.scrollY = this.scrollY;
     if (visit === 0 && now && now.path === path) now.soft = false;
     if (visit !== 2 && !(now && now.path === path)) {
-      this.history.length = this.historyAt + 1;
+      this.history.length = Math.min(this.history.length, this.historyAt + 1);
       if (visit === 1 && now && now.soft) { now.path = path; now.scrollY = 0; }
       else {
         this.history.push({ path, scrollY: 0, soft: visit === 1 });
@@ -322,7 +328,7 @@ export class App {
     if (at >= 0) {
       if (keep) this.tabs[at].kept = true;
     } else {
-      const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, kept: keep };
+      const tab: Tab = { doc: this.read(path), scrollX: 0, scrollY: 0, selA: null, selB: null, pictureZoom: 1, matchAt: -1, kept: keep };
       at = this.tabs.findIndex((t) => !t.kept);
       if (at >= 0) this.tabs[at] = tab;
       else {
@@ -346,6 +352,7 @@ export class App {
     t.selA = this.selA;
     t.selB = this.selB;
     t.pictureZoom = this.pictureZoom;
+    t.matchAt = this.matchIndex;
   }
 
   /** Bring a tab to the front, as it was left; its file is read again when it changed meanwhile. */
@@ -356,6 +363,7 @@ export class App {
     if (stamp !== '' && stamp !== t.doc.stamp) {
       t.doc = this.read(t.doc.path);
       t.selA = t.selB = null;
+      t.matchAt = -1;
     }
     this.doc = t.doc;
     this.scrollX = t.scrollX;
@@ -367,9 +375,26 @@ export class App {
     this.drag = null;
     this.tabReveal = true;
     this.updateTitle();
-    if (!this.doc.isText) this.closeFind();
-    else this.search(false);
+    if (this.doc.isText) {
+      this.search(false);
+      if (t.matchAt < this.matches.length) this.matchIndex = t.matchAt;
+    } else {
+      // Find waits, out of sight, for the next tab with text.
+      this.matches = [];
+      this.matchIndex = -1;
+      if (this.focus === 'find') this.focus = 'code';
+    }
     this.layout();
+    this.hoverTabAt(this.mx, this.my);
+  }
+
+  /** Text became `ratio` times as large: the tabs that are not shown stay on the lines they were left on. */
+  private scaleTabs(ratio: number): void {
+    for (let i = 0; i < this.tabs.length; i++) {
+      if (i === this.tabAt) continue;
+      this.tabs[i].scrollX = Math.round(this.tabs[i].scrollX * ratio);
+      this.tabs[i].scrollY = Math.round(this.tabs[i].scrollY * ratio);
+    }
   }
 
   private dropTabs(): void {
@@ -412,6 +437,8 @@ export class App {
     this.tabs.splice(at, 1);
     if (!shown) {
       if (at < this.tabAt) this.tabAt--;
+      this.layout();
+      this.hoverTabAt(this.mx, this.my);
       return true;
     }
     this.tabAt = -1;
@@ -420,11 +447,21 @@ export class App {
       this.openFile(next.doc.path);
       this.showInTree(next.doc.path);
     } else {
+      // Nothing is shown now: the history stands just past the file that was closed, so Back reopens it.
+      const now = this.history[this.historyAt];
+      if (now) {
+        now.scrollY = this.scrollY;
+        now.soft = false;
+        this.history.length = this.historyAt + 1;
+        this.historyAt++;
+      }
       this.doc = null;
       this.selA = this.selB = null;
       this.markLine = -1;
       this.drag = null;
-      this.closeFind();
+      this.hoverTab = -1;
+      this.matches = [];
+      this.matchIndex = -1;
       this.focus = 'tree';
       this.updateTitle();
     }
@@ -475,7 +512,8 @@ export class App {
     this.doc = this.read(doc.path);
     if (this.tabs[this.tabAt]) this.tabs[this.tabAt].doc = this.doc;
     this.selA = this.selB = null;
-    this.markLine = -1;
+    if (!this.doc.isText || this.markLine >= this.doc.lines.length) this.markLine = -1;
+    if (this.palette === 'line' && !this.doc.isText) this.palette = null;
     if (this.drag === 'select') this.drag = null;
     if (!this.doc.isText) this.closeFind();
     this.search(false);
@@ -775,6 +813,7 @@ export class App {
   }
 
   private openSwitcher(): void {
+    if (this.palette === 'line') this.lineBack();
     this.palette = null;
     this.recents = this.host.recent();
     this.switcher = true;
@@ -802,8 +841,10 @@ export class App {
     this.rehover();
   }
 
-  private closePalette(): void {
+  /** Close the panel. The go-to-line field takes the view back to where it was unless `keep` says the line stays. */
+  private closePalette(keep = false): void {
     if (!this.palette) return;
+    if (this.palette === 'line' && !keep) this.lineBack();
     this.palette = null;
     this.rehover();
   }
@@ -829,6 +870,7 @@ export class App {
       this.index = null;
       this.query = '';
       this.lineFrom = this.scrollY;
+      this.lineFromX = this.scrollX;
       this.requery();
       return;
     }
@@ -911,6 +953,14 @@ export class App {
     this.layout();
     this.scrollX = 0;
     this.scrollY = line * this.lineH - Math.round(this.codeViewH() / 3);
+    this.clampScroll();
+  }
+
+  /** Undo what the go-to-line field showed. */
+  private lineBack(): void {
+    this.markLine = -1;
+    this.scrollX = this.lineFromX;
+    this.scrollY = this.lineFrom;
     this.clampScroll();
   }
 
@@ -1044,7 +1094,7 @@ export class App {
     const line = this.asked().line;
     if (!root) return;
     if (!hit) {
-      if (line > 0 && this.doc && this.doc.isText) {
+      if (line > 0 && this.asked().name.length === 0 && this.doc && this.doc.isText) {
         this.closePalette();
         this.showLine(line);
         this.focus = 'code';
@@ -1381,7 +1431,8 @@ export class App {
     B.rect(x0, this.codeTop - 1, this.w - x0, 1, C.line);
     const parts = this.relativePath();
     const ty = this.uiTop(this.tabH, this.barH, FONT_UI);
-    const limit = (this.findOpen ? this.findField().x : this.w) - this.px(16);
+    const finding = this.findOpen && doc.isText;
+    const limit = (finding ? this.findField().x : this.w) - this.px(16);
     let x = x0 + this.px(16);
     for (let i = 0; i < parts.length; i++) {
       const lastPart = i === parts.length - 1;
@@ -1389,7 +1440,7 @@ export class App {
       if (!lastPart) x = B.text(FONT_UI, '  ›  ', x, ty, C.faint, 1, limit);
     }
 
-    if (this.findOpen) {
+    if (finding) {
       const f = this.findField();
       const active = this.focus === 'find';
       B.rect(f.x, f.y, f.w, f.h, active ? C.accent : C.line, 1, this.px(6));
@@ -1463,7 +1514,7 @@ export class App {
       if (kind === POINTER_MOVE) this.host.setCursor(at >= 0 ? 1 : 0);
       else if (button === 0) {
         if (at >= 0) this.take(at);
-        else if (!this.inRect(this.paletteBox(), x, y)) this.closePalette();
+        else if (!this.inRect(this.paletteBox(), x, y)) this.closePalette(true);   // a press elsewhere leaves the line that was gone to
       }
       return;
     }
@@ -1538,7 +1589,7 @@ export class App {
     }
     if (this.overDivider(x)) { this.drag = 'divider'; return; }
     if (this.sideVisible && this.inRect(this.headBox(), x, y)) { this.openSwitcher(); return; }
-    if (this.findOpen && this.doc && this.inRect(this.findField(), x, y)) { this.focus = 'find'; return; }
+    if (this.findOpen && this.doc && this.doc.isText && this.inRect(this.findField(), x, y)) { this.focus = 'find'; return; }
     const tb = this.treeBar();
     if (this.sideVisible && this.inRect(tb, x, y, this.px(4))) { this.drag = 'treeBar'; this.dragOffset = y - tb!.y; return; }
     const vb = this.codeBarV();
@@ -1591,24 +1642,16 @@ export class App {
   }
 
   private lineKey(name: string): void {
-    if (name === 'Escape') {
-      this.markLine = -1;
-      this.scrollY = this.lineFrom;
-      this.clampScroll();
-      this.closePalette();
-    } else if (name === 'Enter') {
-      this.closePalette();
+    if (name === 'Escape') this.closePalette();
+    else if (name === 'Enter') {
+      this.closePalette(true);
       this.focus = 'code';
     } else {
       const digit = name.length === 1 && name >= '0' && name <= '9';
       if (name !== 'Backspace' && !(digit && this.query.length < 9)) return;
       this.query = typed(this.query, name) ?? this.query;
       if (Number(this.query) > 0) this.showLine(Number(this.query));
-      else {
-        this.markLine = -1;
-        this.scrollY = this.lineFrom;
-        this.clampScroll();
-      }
+      else this.lineBack();
     }
   }
 
@@ -1752,7 +1795,7 @@ export class App {
       const mode = id === CMD_SEARCH ? 'search' : id === CMD_GO_TO_LINE ? 'line' : 'files';
       if (this.palette === mode) this.closePalette();
       else {
-        if (this.palette === 'line') this.lineKey('Escape');
+        if (this.palette === 'line') this.closePalette();
         this.openPalette(mode);
       }
       return;
@@ -1780,6 +1823,7 @@ export class App {
       this.applyFonts();
       this.layout();
       this.scrollY = Math.round(topLine * this.lineH);
+      this.scaleTabs(this.lineH / before);
       this.clampScroll();
     } else if (id === CMD_COPY) {
       const text = this.selectedText();
