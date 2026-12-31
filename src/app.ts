@@ -2,10 +2,15 @@
 
 import type { Scene } from '@holtjs/stage';
 import { Document, FileTree, ProjectFiles, fold, isDirectory, matchScore, parentOf, searchFile, stampOf, type Hit, type TreeNode } from './files.ts';
-import { ICON_CHEVRON, ICON_CLOSE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
+import { ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
+import {
+  B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
+  lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Run,
+} from './markdown.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
+  languageFor, tokenizeLine,
 } from './syntax.ts';
 import { TAB, WrapMap, rowOfCol, type Rows } from './wrap.ts';
 
@@ -23,6 +28,8 @@ export interface HostApp {
   opened(folder: string): void;
   /** Show a file or folder in the Finder. */
   reveal(path: string): void;
+  /** Open an address (http, https, mailto) with whatever the system uses for it. */
+  openLink(url: string): void;
   /** The window is about to show another folder: keep session() of this one now. */
   leaving(): void;
   /** What session() gave when this folder was open last, or '' when nothing is remembered. */
@@ -58,6 +65,13 @@ export const CMD_NEXT_TAB = 18;
 export const CMD_PREVIOUS_TAB = 19;
 export const CMD_GO_TO_LINE = 20;
 export const CMD_TOGGLE_WRAP = 22;
+export const CMD_TOGGLE_PREVIEW = 26;
+
+// The faces of a Markdown page (markdown.ts F_*), as fonts of the atlas: body, bold, italic, code, three sizes of heading.
+const FONT_MD = 5, FONT_MD_BOLD = 6, FONT_MD_ITALIC = 7, FONT_MD_H1 = 8, FONT_MD_H2 = 9, FONT_MD_H3 = 10;
+const FACE_FONT = [FONT_MD, FONT_MD_BOLD, FONT_MD_ITALIC, FONT_CODE, FONT_MD_H1, FONT_MD_H2, FONT_MD_H3];
+/** Longer files are shown as source only. */
+const PREVIEW_LINES = 60000;
 
 interface Theme {
   side: number; sideHeader: number; code: number; bar: number; strip: number; line: number;
@@ -274,6 +288,14 @@ export class App {
   /** Where the caret of the field that takes text was drawn in this frame. */
   private caret: Box | null = null;
   private caretIn = '';
+  /** Markdown files are shown as pages. The page of the shown file, what it was set from, and the link under the pointer. */
+  private preview = false;
+  private page: Page | null = null;
+  private pageBlocks: Block[] = [];
+  private pageOf: Document | null = null;
+  private pageKey = '';
+  private hoverLink = '';
+  private hoverEye = false;
   private selA: Pos | null = null;
   private selB: Pos | null = null;
 
@@ -317,6 +339,14 @@ export class App {
     this.atlas.setFont(FONT_UI, 1, this.px(13));
     this.atlas.setFont(FONT_UI_BOLD, 2, this.px(11));
     this.atlas.setFont(FONT_CODE, 0, Math.round(13 * this.zoom * this.s));
+    const z = this.zoom * this.s;
+    this.atlas.setFont(FONT_MD, 1, Math.round(15 * z));
+    this.atlas.setFont(FONT_MD_BOLD, 2, Math.round(15 * z));
+    this.atlas.setFont(FONT_MD_ITALIC, 4, Math.round(15 * z));
+    this.atlas.setFont(FONT_MD_H1, 2, Math.round(26 * z));
+    this.atlas.setFont(FONT_MD_H2, 2, Math.round(20 * z));
+    this.atlas.setFont(FONT_MD_H3, 2, Math.round(17 * z));
+    this.pageKey = '';
   }
 
   resize(w: number, h: number, scale: number): void {
@@ -334,6 +364,33 @@ export class App {
       this.lineFromX = Math.round(this.lineFromX * ratio);
       this.applyFonts();
     }
+  }
+
+  /** Whether Markdown files are shown as pages (the choice), and whether the shown file is one now. */
+  get previewOn(): boolean {
+    return this.preview;
+  }
+  private get previewing(): boolean {
+    const doc = this.doc;
+    return this.preview && !!doc && doc.isText && doc.language.mode === 'markdown' && doc.lines.length <= PREVIEW_LINES;
+  }
+  private get canPreview(): boolean {
+    const doc = this.doc;
+    return !!doc && doc.isText && doc.language.mode === 'markdown' && doc.lines.length <= PREVIEW_LINES;
+  }
+
+  /** The page and the source show the same place in the file. */
+  setPreview(on: boolean): void {
+    if (on === this.preview) return;
+    this.layout();
+    const top = this.top();
+    this.preview = on;
+    this.selA = this.selB = null;
+    this.markLine = -1;
+    this.hoverLink = '';
+    this.layout();
+    if (this.doc && this.doc.isText) this.scrollY = this.yOfTop(top);
+    this.clampScroll();
   }
 
   /** Whether long lines are folded to the width of the pane. */
@@ -884,11 +941,13 @@ export class App {
       // (By row: a folded line can be taller than the pane, with its start far above it.)
       const top = Math.ceil(this.scrollY / (this.lineH || 1));   // the first row that is wholly in view
       const map = this.map;
+      const paged = this.previewing;
+      const topLine = paged ? Math.ceil(this.top()) : 0;
       let lo = 0, hi = this.matches.length;
       while (lo < hi) {
         const mid = (lo + hi) >> 1;
         const m = this.matches[mid];
-        if (map.firstRow(m.line) + rowOfCol(map.rowsIn(m.line), m.col) < top) lo = mid + 1; else hi = mid;
+        if (paged ? m.line < topLine : map.firstRow(m.line) + rowOfCol(map.rowsIn(m.line), m.col) < top) lo = mid + 1; else hi = mid;
       }
       const at = lo < this.matches.length ? lo : -1;
       this.showMatch(at >= 0 ? at : 0);
@@ -901,6 +960,16 @@ export class App {
     this.matchIndex = ((index % n) + n) % n;
     const m = this.matches[this.matchIndex];
     this.layout();
+    if (this.previewing && this.page) {
+      // On a page the match is in the run that holds its first character; text the page leaves out has only its line.
+      let y = Math.round(yOfLine(this.page, m.line)), h = this.lineH;
+      for (const r of this.page.runs) {
+        if (r.line === m.line && r.col >= 0 && r.col <= m.col && m.col < r.col + r.text.length) { y = r.y; h = r.h; break; }
+      }
+      if (y < this.scrollY || y + h > this.scrollY + this.codeViewH()) this.scrollY = y - Math.round(this.codeViewH() / 3);
+      this.clampScroll();
+      return;
+    }
     const y = (this.map.firstRow(m.line) + rowOfCol(this.map.rowsIn(m.line), m.col)) * this.lineH;
     if (y < this.scrollY || y + this.lineH > this.scrollY + this.codeViewH()) this.scrollY = y - Math.round(this.codeViewH() / 3);
     const line = this.doc.lines[m.line];
@@ -975,6 +1044,14 @@ export class App {
     for (const ch of clean) this.key(ch === ' ' ? 'Space' : ch, 0);
   }
 
+  /** The button that turns a Markdown file into a page and back: at the right of the bar, left of the find field. */
+  private eyeBox(): Box | null {
+    if (!this.canPreview) return null;
+    const side = this.px(24);
+    const right = this.findOpen ? this.findField().x - this.px(8) : this.w - this.px(10);
+    return { x: right - side, y: this.tabH + Math.round((this.barH - side) / 2), w: side, h: side };
+  }
+
   private findField(): { x: number; y: number; w: number; h: number } {
     const w = Math.min(this.px(280), Math.max(this.px(120), this.w - this.codeX - this.px(32)));
     const h = this.px(26);
@@ -1012,8 +1089,9 @@ export class App {
     this.codeX = this.tree.root && this.sideVisible ? this.sideW : 0;
     this.codeTop = this.doc ? this.tabH + this.barH : 0;
     const digits = Math.max(3, String(this.doc ? this.doc.lines.length : 0).length);
-    this.gutterW = this.doc && this.doc.picture ? 0 : digits * this.cell + this.px(30);
+    this.gutterW = (this.doc && this.doc.picture) || this.previewing ? 0 : digits * this.cell + this.px(30);
     this.fold();
+    this.turnPage();
     this.clampScroll();
   }
 
@@ -1026,7 +1104,7 @@ export class App {
     const map = this.map;
     const cols = doc && this.wrap ? Math.max(4, Math.floor((this.codeViewW() - this.px(4) - this.px(18)) / this.cell)) : 0;
     if (map.doc === doc && map.cols === cols && map.cell === this.cell && map.lineH === this.lineH) return;
-    const top = doc && map.doc === doc ? this.top() : -1;
+    const top = doc && map.doc === doc && !this.previewing ? this.top() : -1;   // a page keeps its own place (turnPage)
     // Measuring a glyph draws it into the atlas, and a file can hold far more distinct characters than are ever
     // on screen. So the large blocks whose characters are all one width (CJK, hangul, emoji) are measured by one
     // of their characters; only the few characters outside them are measured one by one.
@@ -1048,6 +1126,7 @@ export class App {
    */
   private top(): number {
     if (!this.doc || !this.doc.isText) return this.scrollY;
+    if (this.previewing) return this.page && this.pageOf === this.doc ? lineOfY(this.page, this.scrollY) : 0;
     const map = this.map;
     if (map.doc !== this.doc || map.lineH <= 0) return 0;
     const row = Math.max(0, this.scrollY / map.lineH);
@@ -1059,9 +1138,118 @@ export class App {
   /** The scroll position that puts top() there. */
   private yOfTop(top: number): number {
     if (!this.doc || !this.doc.isText) return top;
+    if (this.previewing) return this.page ? Math.round(yOfLine(this.page, top)) : 0;
     const n = this.doc.lines.length;
     const line = Math.max(0, Math.min(n - 1, Math.floor(top)));
     return Math.round((this.map.firstRow(line) + (top - line) * this.map.rowsOf(line)) * this.lineH);
+  }
+
+  /** How wide a page is set, and where its left edge is: a column of comfortable length, in the middle of the pane. */
+  private pageW(): number {
+    return Math.max(this.px(120), Math.min(this.codeViewW() - this.px(64), Math.round(this.atlas.fonts[FONT_MD].px * 52)));
+  }
+  private pageX(): number {
+    return this.codeX + Math.max(this.px(32), Math.round((this.codeViewW() - this.pageW()) / 2));
+  }
+
+  /** Bring the page up to date with the file, the width of the pane and the size of the text; its place stays. */
+  private turnPage(): void {
+    if (!this.previewing) {
+      this.page = null;
+      this.pageOf = null;
+      this.pageBlocks = [];
+      return;
+    }
+    const doc = this.doc!;
+    const width = this.pageW();
+    const key = `${width} ${this.atlas.fonts[FONT_MD].px} ${this.atlas.fonts[FONT_CODE].px}`;
+    if (this.page && this.pageOf === doc && this.pageKey === key) return;
+    const top = this.page && this.pageOf === doc ? lineOfY(this.page, this.scrollY) : -1;
+    const fonts = this.atlas.fonts;
+    const faces: Faces = {
+      unit: this.s * this.zoom,
+      lineH: (face) => (face === F_CODE ? this.lineH : Math.round(fonts[FACE_FONT[face]].px * (face >= F_H1 ? 1.3 : 1.65))),
+      // A glyph is drawn into the atlas when it is measured, so the large blocks of one width are not measured.
+      advance: (face, cp) => {
+        if (face === F_CODE) return cp < 0x530 ? this.cell : isWide(cp) || cp >= 0x1f000 ? this.cell * 2 : this.atlas.get(FONT_CODE, cp).advance;
+        const font = FACE_FONT[face];
+        return isWide(cp) ? fonts[font].px : this.atlas.get(font, cp).advance;
+      },
+    };
+    if (this.pageOf !== doc) this.pageBlocks = parse(doc.lines);
+    this.page = setPage(this.pageBlocks, width, faces, (lines, lang) => {
+      const language = languageFor('x.' + (lang || 'txt'));
+      let state = 0;
+      return lines.map((line) => {
+        const r = tokenizeLine(line, state, language);
+        state = r.state;
+        return r.tokens;
+      });
+    }, doc.lines.length);
+    this.pageOf = doc;
+    this.pageKey = key;
+    if (top >= 0) this.scrollY = Math.round(yOfLine(this.page, top));
+  }
+
+  /** The run of the page under a point. */
+  private runAt(x: number, y: number): Run | null {
+    const page = this.page;
+    if (!page || !this.previewing || x < this.codeX || y < this.codeTop) return null;
+    const px = x - this.pageX(), py = y - this.codeTop + this.scrollY;
+    const runs = page.runs;
+    let lo = 0, hi = runs.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= py) lo = mid + 1; else hi = mid; }
+    // Runs are in order of their tops; a few taller ones may start above.
+    for (let i = Math.max(0, lo - 64); i < runs.length && runs[i].y <= py; i++) {
+      const r = runs[i];
+      if (py < r.y + r.h && px >= r.x && px < r.x + r.w) return r;
+    }
+    return null;
+  }
+
+  /** Go where a link of the page leads: a heading of this file, another file of the project, or an address. */
+  private follow(link: string): void {
+    const doc = this.doc;
+    if (!doc || !link) return;
+    if (/^(https?:\/\/|mailto:)/i.test(link)) { this.host.openLink(link); return; }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(link)) return;   // no other kind of address is opened
+    const hash = link.indexOf('#');
+    let path = (hash >= 0 ? link.slice(0, hash) : link).replace(/\?.*$/, '');
+    const anchor = hash >= 0 ? link.slice(hash + 1) : '';
+    try { path = decodeURIComponent(path); } catch { /* as written */ }
+    if (path) {
+      const root = this.tree.root;
+      const parts = (path.startsWith('/') ? (root ? root.path : '') + path : parentOf(doc.path) + '/' + path).split('/');
+      const kept: string[] = [];
+      for (const part of parts) {
+        if (part === '..') kept.pop();
+        else if (part !== '.' && (part !== '' || kept.length === 0)) kept.push(part);
+      }
+      const target = kept.join('/');
+      if (!root || !(target === root.path || target.startsWith(root.path + '/')) || stampOf(target) === '') return;
+      if (isDirectory(target)) {
+        const row = this.tree.reveal(target);
+        if (row >= 0) { this.treeCursor = row; this.revealTreeRow(row); }
+        return;
+      }
+      this.openFile(target, 0, true);
+      this.showInTree(target);
+      this.layout();
+    }
+    if (anchor && this.previewing && this.page) {
+      // A heading is named by its text: lower case, spaces as dashes, punctuation left out.
+      let want = anchor.toLowerCase();
+      try { want = decodeURIComponent(want); } catch { /* as written */ }
+      for (const b of this.pageBlocks) {
+        if (b.kind !== 'heading') continue;
+        const name = b.spans.map((sp) => sp.text).join('').toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').trim().replace(/\s/g, '-');
+        if (name === want) {
+          this.scrollY = Math.round(yOfLine(this.page, b.line)) - this.px(8);
+          this.clampScroll();
+          break;
+        }
+      }
+    }
   }
 
   private treeViewH(): number { return this.h - this.headH; }
@@ -1071,12 +1259,13 @@ export class App {
   private codeContentH(): number {
     const box = this.pictureBox();
     if (box) return box.h + this.px(48);
+    if (this.previewing) return this.page ? this.page.height : 0;
     return (this.doc ? this.map.rows : 0) * this.lineH + this.codeViewH() - this.lineH * 2;
   }
   private codeContentW(): number {
     const box = this.pictureBox();
     if (box) return box.w + this.px(48);
-    if (this.map.cols) return 0;   // folded text has nothing to the side
+    if (this.map.cols || this.previewing) return 0;   // folded text and pages have nothing to the side
     return (this.doc ? this.doc.maxColumns : 0) * this.cell + this.px(80);
   }
 
@@ -1393,7 +1582,7 @@ export class App {
     this.markLine = line;
     this.layout();
     this.scrollX = 0;
-    this.scrollY = this.map.firstRow(line) * this.lineH - Math.round(this.codeViewH() / 3);
+    this.scrollY = (this.previewing ? this.yOfTop(line) : this.map.firstRow(line) * this.lineH) - Math.round(this.codeViewH() / 3);
     this.clampScroll();
   }
 
@@ -1773,6 +1962,53 @@ export class App {
     }
   }
 
+  /** A Markdown file as a page: the boxes, then the text, with the matches of find marked where the page shows them. */
+  private drawPage(page: Page): void {
+    const L = this.codeL;
+    const x0 = this.pageX(), y0 = this.codeTop - Math.round(this.scrollY);
+    const top = this.scrollY, bottom = this.scrollY + this.codeViewH();
+    for (const b of page.boxes) {
+      if (b.y + b.h < top || b.y > bottom) continue;
+      const x = x0 + b.x, y = y0 + b.y;
+      if (b.kind === B_CODE) L.rect(x, y, b.w, b.h, C.hover, 0.07, this.px(6));
+      else if (b.kind === B_INLINE) L.rect(x, y, b.w, b.h, C.hover, 0.1, this.px(4));
+      else if (b.kind === B_QUOTE) L.rect(x, y, b.w, b.h, C.hover, 0.3, b.w / 2);
+      else if (b.kind === B_RULE || b.kind === B_LINE || b.kind === B_HEAD) L.rect(x, y, b.w, b.h, C.line);
+      else if (b.kind === B_STRIKE) L.rect(x, y, b.w, b.h, C.dim);
+      else if (b.kind === B_UNDER) L.rect(x, y, b.w, b.h, C.accent, 0.45);
+      else if (b.kind === B_BOX || b.kind === B_BOX_DONE) {
+        const edge = Math.max(1, this.px(1.5));
+        L.rect(x, y, b.w, b.h, b.kind === B_BOX_DONE ? C.accent : C.dim, 1, this.px(3));
+        if (b.kind === B_BOX) L.rect(x + edge, y + edge, b.w - edge * 2, b.h - edge * 2, C.code, 1, this.px(2));
+        else L.rect(x + b.w * 0.28, y + b.h * 0.28, b.w * 0.44, b.h * 0.44, C.code, 1, this.px(1));
+      }
+    }
+    const runs = page.runs;
+    let lo = 0, hi = runs.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= top) lo = mid + 1; else hi = mid; }
+    const matches = this.matches;
+    const qn = this.findQuery.length;
+    for (let i = Math.max(0, lo - 64); i < runs.length && runs[i].y <= bottom; i++) {
+      const r = runs[i];
+      if (r.y + r.h <= top) continue;
+      const font = FACE_FONT[r.face];
+      const x = x0 + r.x, y = y0 + r.y;
+      if (matches.length > 0 && r.col >= 0 && qn > 0) {
+        let a = 0, z = matches.length;
+        while (a < z) { const mid = (a + z) >> 1; if (matches[mid].line < r.line) a = mid + 1; else z = mid; }
+        for (; a < matches.length && matches[a].line === r.line; a++) {
+          const from = Math.max(matches[a].col, r.col), to = Math.min(matches[a].col + qn, r.col + r.text.length);
+          if (from >= to) continue;
+          const mx = x + L.measure(font, r.text.slice(0, from - r.col));
+          L.rect(mx, y + this.px(2), L.measure(font, r.text.slice(from - r.col, to - r.col)), r.h - this.px(4), C.match, a === this.matchIndex ? C.matchOn : C.matchOff, this.px(3));
+        }
+      }
+      const color = r.kind >= K_TOKEN ? C.tokens[r.kind - K_TOKEN] ?? C.text
+        : r.kind === K_LINK ? C.accent : r.kind === K_HEAD ? C.bright : r.kind === K_DIM ? C.dim : r.kind === K_CODE ? C.bright : C.text;
+      L.text(font, r.text, x, this.uiTop(y, r.h, font), color);
+    }
+  }
+
   private treeBar(): { x: number; y: number; w: number; h: number } | null {
     const view = this.treeViewH(), content = this.treeContentH();
     if (content <= view) return null;
@@ -1900,6 +2136,8 @@ export class App {
     } else if (doc.notice) {
       const cx = x0 + (this.w - x0) / 2;
       this.centered(this.chrome, FONT_UI, doc.notice, cx, Math.round(this.h / 2), C.dim);
+    } else if (this.previewing && this.page) {
+      this.drawPage(this.page);
     } else {
       const f = this.atlas.fonts[FONT_CODE];
       const cellW = this.cell;
@@ -2000,7 +2238,13 @@ export class App {
     const parts = this.relativePath();
     const ty = this.uiTop(this.tabH, this.barH, FONT_UI);
     const finding = this.findOpen && doc.isText;
-    const limit = (finding ? this.findField().x : this.w) - this.px(16);
+    const eye = this.eyeBox();
+    if (eye) {
+      const icon = this.atlas.iconSize;
+      if (this.hoverEye) B.rect(eye.x, eye.y, eye.w, eye.h, C.hover, 0.16, this.px(5));
+      B.icon(ICON_EYE, eye.x + Math.round((eye.w - icon) / 2), eye.y + Math.round((eye.h - icon) / 2), this.preview ? C.accent : this.hoverEye ? C.bright : C.dim);
+    }
+    const limit = (eye ? eye.x : finding ? this.findField().x : this.w) - this.px(16);
     let x = x0 + this.px(16);
     for (let i = 0; i < parts.length; i++) {
       const lastPart = i === parts.length - 1;
@@ -2045,7 +2289,7 @@ export class App {
   }
 
   private inCode(x: number, y: number): boolean {
-    return !!this.doc && this.doc.isText && x >= this.codeX + this.gutterW && y >= this.codeTop;
+    return !!this.doc && this.doc.isText && !this.previewing && x >= this.codeX + this.gutterW && y >= this.codeTop;
   }
 
   private posAt(x: number, y: number): Pos {
@@ -2148,8 +2392,12 @@ export class App {
       this.hoverButton = !this.tree.root && this.inRect(this.welcome().button, x, y);
       if (!this.tree.root) this.pick = this.welcomeRowAt(x, y);
       this.hoverHead = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.headBox(), x, y);
+      this.hoverEye = this.inRect(this.eyeBox(), x, y);
+      const run = this.overDivider(x) ? null : this.runAt(x, y);
+      this.hoverLink = run ? run.link : '';
       let cursor = 0;
       if (this.overDivider(x)) cursor = 2;
+      else if (this.hoverLink || this.hoverEye) cursor = 1;
       else if (this.hoverButton || this.hoverHead || (!this.tree.root && this.pick >= 0)) cursor = 1;
       else if (this.inCode(x, y) && !this.inRect(this.codeBarV(), x, y, this.px(4)) && !this.inRect(this.codeBarH(), x, y, this.px(4))) cursor = 3;
       this.host.setCursor(cursor);
@@ -2188,6 +2436,7 @@ export class App {
     if (this.overDivider(x)) { this.drag = 'divider'; return; }
     if (this.sideVisible && this.inRect(this.headBox(), x, y)) { this.openSwitcher(); return; }
     if (this.findOpen && this.doc && this.doc.isText && this.inRect(this.findField(), x, y)) { this.focus = 'find'; return; }
+    if (this.inRect(this.eyeBox(), x, y)) { this.setPreview(!this.preview); return; }
     const tb = this.treeBar();
     if (this.sideVisible && this.inRect(tb, x, y, this.px(4))) { this.drag = 'treeBar'; this.dragOffset = y - tb!.y; return; }
     const vb = this.codeBarV();
@@ -2202,6 +2451,13 @@ export class App {
       this.activateRow(row, clicks >= 2);
       return;
     }
+    const run = this.runAt(x, y);
+    if (run) {
+      this.focus = 'code';
+      if (run.link) this.follow(run.link);
+      return;
+    }
+    if (this.previewing && x >= this.codeX && y >= this.codeTop) { this.focus = 'code'; return; }
     if (this.inCode(x, y)) {
       this.focus = 'code';
       this.markLine = -1;
@@ -2435,10 +2691,12 @@ export class App {
       this.scaleTabs(this.lineH / before, true);
     } else if (id === CMD_TOGGLE_WRAP) {
       this.setWrap(!this.wrap);
+    } else if (id === CMD_TOGGLE_PREVIEW) {
+      this.setPreview(!this.preview);
     } else if (id === CMD_COPY) {
       const text = this.selectedText();
       if (text) this.host.copy(text);
-    } else if (id === CMD_SELECT_ALL && this.doc && this.doc.isText) {
+    } else if (id === CMD_SELECT_ALL && this.doc && this.doc.isText && !this.previewing) {
       const lines = this.doc.lines;
       this.selA = { line: 0, col: 0 };
       this.selB = { line: lines.length - 1, col: lines[lines.length - 1].length };

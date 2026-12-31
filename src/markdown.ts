@@ -1,0 +1,851 @@
+// Markdown as a page: the lines of a file are read into blocks (headings, paragraphs, lists, code, tables), and the
+// blocks are set at a width into runs of text and boxes, each at its place. Nothing here draws: the app does, with
+// the fonts and colours it has. Every run remembers the line and column it came from, so that find and the place
+// in the file mean the same thing on the page as in the source.
+
+export interface Span {
+  text: string;
+  bold: boolean;
+  italic: boolean;
+  code: boolean;
+  strike: boolean;
+  /** Where a press goes: an address or a path; '' for plain text. */
+  link: string;
+  /** The source line and column of the first character; col is -1 when the text is not the source's own. */
+  line: number;
+  col: number;
+}
+
+export interface Block {
+  kind: 'heading' | 'para' | 'item' | 'code' | 'rule' | 'table';
+  /** First source line. */
+  line: number;
+  /** How many quotes it is inside, and how many lists. */
+  quote: number;
+  depth: number;
+  spans: Span[];
+  /** heading: 1 to 6. */
+  level: number;
+  /** item: what stands before it ('•', '1.'), and a check box: -1 none, 0 open, 1 done. */
+  marker: string;
+  task: number;
+  /** code: the language named after the fence, the lines, the line the first is on and the column each starts at. */
+  lang: string;
+  code: string[];
+  codeLine: number;
+  codeCols: number[];
+  /** table: cells by row (the first row is the head), and each column's side: 0 left, 1 centre, 2 right. */
+  rows: Span[][][];
+  align: number[];
+}
+
+function block(kind: Block['kind'], line: number, quote: number, depth: number): Block {
+  return { kind, line, quote, depth, spans: [], level: 0, marker: '', task: -1, lang: '', code: [], codeLine: line, codeCols: [], rows: [], align: [] };
+}
+
+const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', copy: '©', mdash: '—', ndash: '–', hellip: '…', rarr: '→', larr: '←' };
+
+interface Style { bold: boolean; italic: boolean; strike: boolean; link: string }
+
+/** A piece of a paragraph: its text and where each of its lines starts in the file. */
+interface Source {
+  text: string;
+  /** For each line of text: its offset in text, its line in the file, and the column of its first character. */
+  starts: number[];
+  lines: number[];
+  cols: number[];
+}
+
+function isWordChar(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c > 127;
+}
+
+/** The inline marks of a stretch of text: emphasis, code, links, pictures (shown by their description). */
+export function inline(src: Source, refs: Map<string, string>): Span[] {
+  const out: Span[] = [];
+  const s = src.text;
+  let part = 0;   // which line of the source `i` is in
+  const where = (i: number): [number, number] => {
+    while (part + 1 < src.starts.length && src.starts[part + 1] <= i) part++;
+    while (part > 0 && src.starts[part] > i) part--;
+    return [src.lines[part], src.cols[part] + i - src.starts[part]];
+  };
+  const push = (text: string, at: number, st: Style, code = false, own = true): void => {
+    if (!text) return;
+    const [line, col] = at >= 0 ? where(at) : [-1, -1];
+    const last = out[out.length - 1];
+    if (last && own && !code && !last.code && last.col >= 0 && last.line === line && last.col + last.text.length === col &&
+        last.bold === st.bold && last.italic === st.italic && last.strike === st.strike && last.link === st.link) {
+      last.text += text;
+      return;
+    }
+    out.push({ text, bold: st.bold, italic: st.italic, code, strike: st.strike, link: st.link, line, col: own ? col : -1 });
+  };
+
+  /** The end of a run of `ch` of length n that closes one opened at `from`; -1 when there is none. */
+  const closer = (ch: string, n: number, from: number, end: number): number => {
+    const mark = ch.repeat(n);
+    for (let j = s.indexOf(mark, from); j >= 0 && j < end; j = s.indexOf(mark, j + 1)) {
+      if (s[j - 1] === '\\') continue;
+      if (s[j - 1] === ' ' || s[j - 1] === '\n') continue;          // a closer hugs the text before it
+      if (ch === '_' && isWordChar(s.charCodeAt(j + n))) continue;   // snake_case is not emphasis
+      if (n === 1 && (s[j + 1] === ch || s[j - 1] === ch)) { j += 1; continue; }
+      return j;
+    }
+    return -1;
+  };
+
+  const walk = (from: number, end: number, st: Style): void => {
+    let i = from, plain = from;
+    const flush = (to: number): void => {
+      // Plain text goes out a line at a time, so that every span lies within one line of the file.
+      let a = plain;
+      while (a < to) {
+        let b = s.indexOf('\n', a);
+        if (b < 0 || b >= to) b = to;
+        push(s.slice(a, b), a, st);
+        if (b < to) {
+          // The end of a line is a space, or a break when the line ends in two spaces or a backslash.
+          const hard = (b >= 2 && s[b - 1] === ' ' && s[b - 2] === ' ') || s[b - 1] === '\\';
+          push(hard ? '\n' : ' ', -1, st, false, false);
+          b++;
+        }
+        a = b;
+      }
+      plain = to;
+    };
+    while (i < end) {
+      const c = s[i];
+      if (c === '\\' && i + 1 < end && /[!-\/:-@\[-`{-~]/.test(s[i + 1])) {
+        flush(i);
+        push(s[i + 1], i + 1, st);
+        i += 2; plain = i;
+        continue;
+      }
+      if (c === '`') {
+        let n = 1;
+        while (s[i + n] === '`') n++;
+        const mark = '`'.repeat(n);
+        let j = s.indexOf(mark, i + n);
+        while (j >= 0 && s[j + n] === '`') { while (s[j + n] === '`') j++; j = s.indexOf(mark, j + n); }
+        if (j >= 0 && j < end) {
+          flush(i);
+          let body = s.slice(i + n, j).replace(/\n/g, ' ');
+          let at = i + n;
+          if (body.length > 2 && body[0] === ' ' && body[body.length - 1] === ' ') { body = body.slice(1, -1); at++; }
+          push(body, at, st, true, !s.slice(i + n, j).includes('\n'));
+          i = j + n; plain = i;
+          continue;
+        }
+        i += n;
+        continue;
+      }
+      if (c === '<') {
+        const close = s.indexOf('>', i);
+        if (close > i && close < end) {
+          const body = s.slice(i + 1, close);
+          if (/^(https?:\/\/|mailto:)\S+$/.test(body)) {
+            flush(i);
+            push(body, i + 1, { ...st, link: body });
+            i = close + 1; plain = i;
+            continue;
+          }
+          if (body.startsWith('!--')) {
+            const stop = s.indexOf('-->', i);
+            flush(i);
+            i = stop >= 0 && stop < end ? stop + 3 : end; plain = i;
+            continue;
+          }
+          const tag = /^\/?([a-zA-Z][a-zA-Z0-9]*)(\s[^>]*)?\/?$/.exec(body);
+          if (tag) {
+            // The page has no HTML: a tag goes, a line break breaks, a picture leaves its description.
+            flush(i);
+            const name = tag[1].toLowerCase();
+            if (name === 'br') push('\n', -1, st, false, false);
+            else if (name === 'img') {
+              const alt = /\balt\s*=\s*"([^"]*)"/.exec(body) || /\balt\s*=\s*'([^']*)'/.exec(body);
+              const to = /\bsrc\s*=\s*"([^"]*)"/.exec(body) || /\bsrc\s*=\s*'([^']*)'/.exec(body);
+              if (alt && alt[1]) push(alt[1], -1, { ...st, link: to ? to[1] : st.link }, false, false);
+            }
+            i = close + 1; plain = i;
+            continue;
+          }
+        }
+      }
+      if (c === '&') {
+        const m = /^&(#x?[0-9a-fA-F]+|[a-zA-Z]+);/.exec(s.slice(i, i + 12));
+        if (m) {
+          let ch = '';
+          if (m[1][0] === '#') {
+            const cp = m[1][1] === 'x' || m[1][1] === 'X' ? parseInt(m[1].slice(2), 16) : parseInt(m[1].slice(1), 10);
+            if (cp > 0 && cp <= 0x10ffff && !(cp >= 0xd800 && cp < 0xe000)) ch = String.fromCodePoint(cp);
+          } else ch = ENTITIES[m[1]] ?? '';
+          if (ch) {
+            flush(i);
+            push(ch, i, st, false, false);
+            i += m[0].length; plain = i;
+            continue;
+          }
+        }
+      }
+      if (c === '[' || (c === '!' && s[i + 1] === '[')) {
+        const open = c === '!' ? i + 1 : i;
+        // The matching bracket, counting the ones inside.
+        let depth = 0, close = -1;
+        for (let j = open; j < end; j++) {
+          if (s[j] === '\\') { j++; continue; }
+          if (s[j] === '[') depth++;
+          else if (s[j] === ']' && --depth === 0) { close = j; break; }
+        }
+        if (close > open) {
+          let to = '', after = close + 1;
+          if (s[after] === '(') {
+            let paren = 0, stop = -1;
+            for (let j = after; j < end; j++) {
+              if (s[j] === '(') paren++;
+              else if (s[j] === ')' && --paren === 0) { stop = j; break; }
+            }
+            if (stop > 0) {
+              to = s.slice(after + 1, stop).trim().replace(/\s+["'(].*$/, '').replace(/^<|>$/g, '');
+              after = stop + 1;
+            } else after = -1;
+          } else if (s[after] === '[') {
+            const stop = s.indexOf(']', after);
+            const name = stop > 0 ? s.slice(after + 1, stop) || s.slice(open + 1, close) : '';
+            to = refs.get(name.toLowerCase().replace(/\s+/g, ' ')) ?? '';
+            after = to && stop < end ? stop + 1 : -1;
+          } else {
+            to = refs.get(s.slice(open + 1, close).toLowerCase().replace(/\s+/g, ' ')) ?? '';
+            if (!to) after = -1;
+          }
+          if (after > 0) {
+            flush(i);
+            const before = out.length;
+            walk(open + 1, close, { ...st, link: to || st.link });
+            // A picture with no description still shows that it is there.
+            if (c === '!' && out.length === before) push(to.split('/').pop() || to, -1, { ...st, link: to }, false, false);
+            i = after; plain = i;
+            continue;
+          }
+        }
+      }
+      if (c === 'h' && (s.startsWith('https://', i) || s.startsWith('http://', i)) && !st.link && (i === 0 || !isWordChar(s.charCodeAt(i - 1)))) {
+        let j = i;
+        while (j < end && !/[\s<>]/.test(s[j])) j++;
+        while (j > i && /[.,;:!?)\]'"*_]/.test(s[j - 1])) j--;
+        flush(i);
+        push(s.slice(i, j), i, { ...st, link: s.slice(i, j) });
+        i = j; plain = i;
+        continue;
+      }
+      if (c === '*' || c === '_' || c === '~') {
+        let n = 1;
+        while (s[i + n] === c) n++;
+        const next = s[i + n];
+        const opens = next !== undefined && next !== ' ' && next !== '\n' && !(c === '_' && i > 0 && isWordChar(s.charCodeAt(i - 1)));
+        if (opens && (c !== '~' || n === 2)) {
+          const use = c === '~' ? 2 : n >= 3 ? 3 : n;
+          const j = closer(c, use, i + n, end);
+          if (j > 0) {
+            flush(i);
+            const inner: Style = { ...st };
+            if (c === '~') inner.strike = true;
+            else {
+              if (use !== 1) inner.bold = true;
+              if (use !== 2) inner.italic = true;
+            }
+            walk(i + use, j, inner);
+            i = j + use; plain = i;
+            continue;
+          }
+        }
+        i += n;
+        continue;
+      }
+      i++;
+    }
+    flush(end);
+  };
+  walk(0, s.length, { bold: false, italic: false, strike: false, link: '' });
+  // No space at either end, none doubled.
+  while (out.length && out[0].text.trim() === '' && !out[0].code) out.shift();
+  while (out.length && out[out.length - 1].text.trim() === '' && !out[out.length - 1].code) out.pop();
+  return out;
+}
+
+const RULE = /^ {0,3}([-*_])( *\1){2,} *$/;
+const FENCE = /^( {0,3})(`{3,}|~{3,})\s*([^`\s]*)[^`]*$/;
+const ITEM = /^( *)([-*+]|\d{1,9}[.)])( +|$)(.*)$/;
+const HEADING = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
+const TABLE_RULE = /^ *\|?( *:?-+:? *\|)* *:?-+:? *\|? *$/;
+const REF = /^ {0,3}\[([^\]]+)\]:\s*<?(\S+?)>?(\s+["'(].*)?\s*$/;
+
+function cells(line: string): { text: string; col: number }[] {
+  const out: { text: string; col: number }[] = [];
+  let i = 0;
+  while (line[i] === ' ') i++;
+  if (line[i] === '|') i++;
+  let from = i, tick = false;
+  for (; i <= line.length; i++) {
+    const c = line[i];
+    if (c === '\\') { i++; continue; }
+    if (c === '`') tick = !tick;
+    if (i === line.length || (c === '|' && !tick)) {
+      const raw = line.slice(from, i);
+      if (i < line.length || raw.trim() !== '') {
+        const lead = raw.length - raw.trimStart().length;
+        out.push({ text: raw.trim().replace(/\\\|/g, '|'), col: raw.includes('\\|') ? -1 : from + lead });
+      }
+      from = i + 1;
+    }
+  }
+  return out;
+}
+
+/** The blocks of a Markdown file. */
+export function parse(lines: string[]): Block[] {
+  const out: Block[] = [];
+  const refs = new Map<string, string>();
+  let inFence = '';
+  for (const l of lines) {
+    const f = FENCE.exec(l.replace(/^( {0,3}> ?)+/, ''));
+    if (f) {
+      if (!inFence) inFence = f[2][0];
+      else if (f[2][0] === inFence && !f[3]) inFence = '';
+      continue;
+    }
+    if (inFence) continue;
+    const m = REF.exec(l);
+    if (m) refs.set(m[1].toLowerCase().replace(/\s+/g, ' '), m[2]);
+  }
+
+  // What is being gathered: the lines of a paragraph (or of an item, a heading), with where each starts.
+  let open: Block | null = null;
+  let src: Source = { text: '', starts: [], lines: [], cols: [] };
+  const close = (): void => {
+    if (open) {
+      open.spans = inline(src, refs);
+      if (open.spans.length > 0 || open.kind === 'item') out.push(open);
+    }
+    open = null;
+    src = { text: '', starts: [], lines: [], cols: [] };
+  };
+  const add = (text: string, line: number, col: number): void => {
+    if (src.text) src.text += '\n';
+    src.starts.push(src.text.length);
+    src.lines.push(line);
+    src.cols.push(col);
+    src.text += text;
+  };
+
+  /** The lists that are open: the column their text starts at, innermost last. */
+  let lists: number[] = [];
+  let comment = false;
+
+  for (let n = 0; n < lines.length; n++) {
+    let line = lines[n];
+    let col = 0;
+    if (line.includes('\t')) line = line.replace(/\t/g, '    ');
+    // Quote marks come off the front; what is left is read as if it stood alone.
+    let quote = 0;
+    for (;;) {
+      const m = /^ {0,3}> ?/.exec(line.slice(col));
+      if (!m) break;
+      col += m[0].length;
+      quote++;
+    }
+    let rest = line.slice(col);
+
+    if (comment) {
+      const stop = rest.indexOf('-->');
+      if (stop < 0) continue;
+      comment = false;
+      col += stop + 3;
+      rest = line.slice(col);
+    }
+    if (/^ *<!--/.test(rest) && !rest.includes('-->')) {
+      close();
+      comment = true;
+      continue;
+    }
+
+    if (rest.trim() === '') {
+      close();
+      continue;
+    }
+    if (open && quote < open.quote && open.kind !== 'para') close();
+
+    const fence = FENCE.exec(rest);
+    if (fence) {
+      close();
+      const b = block('code', n, quote, lists.length && fence[1].length >= lists[0] ? lists.length : 0);
+      if (!b.depth) lists = [];
+      b.lang = fence[3].toLowerCase();
+      const indent = fence[1].length;
+      const mark = fence[2];
+      b.codeLine = n + 1;
+      for (n++; n < lines.length; n++) {
+        let body = lines[n], base = 0;
+        for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; } }
+        const end = /^ {0,3}(`{3,}|~{3,}) *$/.exec(body);
+        if (end && end[1][0] === mark[0] && end[1].length >= mark.length) break;
+        let cut = 0;
+        while (cut < indent && body[cut] === ' ') cut++;
+        b.code.push(body.slice(cut));
+        b.codeCols.push(base + cut);
+      }
+      out.push(b);
+      continue;
+    }
+
+    const head = HEADING.exec(rest);
+    if (head) {
+      close();
+      lists = [];
+      open = block('heading', n, quote, 0);
+      open.level = head[1].length;
+      const text = head[2] ?? '';
+      add(text, n, col + rest.indexOf(text, head[1].length));
+      close();
+      continue;
+    }
+    // A line of = or - under a paragraph makes it a heading.
+    if (open && open.kind === 'para' && /^ {0,3}(=+|-{2,}) *$/.test(rest) && quote === open.quote) {
+      open.kind = 'heading';
+      open.level = rest.trim()[0] === '=' ? 1 : 2;
+      close();
+      continue;
+    }
+    if (RULE.test(rest)) {
+      close();
+      lists = [];
+      out.push(block('rule', n, quote, 0));
+      continue;
+    }
+
+    const item = ITEM.exec(rest);
+    if (item && (item[4] !== '' || !open)) {
+      const indent = item[1].length;
+      // Deeper than the innermost list's text: a list inside it. Otherwise back out to the list it lines up with.
+      while (lists.length > 0 && indent < lists[lists.length - 1] - 1 && !(lists.length === 1 && indent < 4)) lists.pop();
+      if (lists.length > 0 && indent < lists[lists.length - 1]) lists.pop();
+      const at = indent + item[2].length + Math.min(item[3].length, 4);
+      if (lists.length > 0 || indent < 4 || open) {
+        close();
+        lists.push(at);
+        open = block('item', n, quote, lists.length);
+        open.marker = /\d/.test(item[2]) ? item[2].replace(')', '.') : '•';
+        let text = item[4];
+        let textCol = col + item[0].length - item[4].length;
+        const task = /^\[([ xX])\]\s+/.exec(text);
+        if (task) {
+          open.task = task[1] === ' ' ? 0 : 1;
+          text = text.slice(task[0].length);
+          textCol += task[0].length;
+        }
+        add(text, n, textCol);
+        continue;
+      }
+    }
+
+    // A table: a row, then a row of dashes with as many columns.
+    if (!open && rest.includes('|') && n + 1 < lines.length) {
+      let rule = lines[n + 1];
+      for (let q = 0; q < quote; q++) rule = rule.replace(/^ {0,3}> ?/, '');
+      if (TABLE_RULE.test(rule) && rule.includes('-') && cells(rule).length === cells(rest).length) {
+        const b = block('table', n, quote, 0);
+        lists = [];
+        b.align = cells(rule).map((c) => (c.text.startsWith(':') && c.text.endsWith(':') ? 1 : c.text.endsWith(':') ? 2 : 0));
+        const row = (text: string, at: number, base: number): Span[][] => {
+          const r = cells(text).map((c) => inline({ text: c.text, starts: [0], lines: [at], cols: [c.col < 0 ? 0 : base + c.col] }, refs)
+            .map((sp) => (c.col < 0 ? { ...sp, col: -1 } : sp)));
+          while (r.length < b.align.length) r.push([]);
+          return r.slice(0, b.align.length);
+        };
+        b.rows.push(row(rest, n, col));
+        for (n += 2; n < lines.length; n++) {
+          let body = lines[n], base = 0;
+          for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; } }
+          if (body.trim() === '' || !body.includes('|')) break;
+          b.rows.push(row(body, n, base));
+        }
+        n--;
+        out.push(b);
+        continue;
+      }
+    }
+
+    if (REF.test(rest) && !open) continue;
+
+    const lead = rest.length - rest.trimStart().length;
+    if (open) {
+      // More of the paragraph or item that is open.
+      add(rest.trimStart(), n, col + lead);
+      continue;
+    }
+    // Text that lines up under an item belongs to its list; anything else ends the lists.
+    while (lists.length > 0 && lead < lists[lists.length - 1] - 1) lists.pop();
+    if (lists.length === 0 && lead >= 4) {
+      // Indented code.
+      const b = block('code', n, quote, 0);
+      for (; n < lines.length; n++) {
+        let body = lines[n], base = 0;
+        for (let q = 0; q < quote; q++) { const m = /^ {0,3}> ?/.exec(body); if (m) { body = body.slice(m[0].length); base += m[0].length; } }
+        const tabbed = body.includes('\t');
+        if (tabbed) body = body.replace(/\t/g, '    ');
+        if (body.trim() !== '' && !body.startsWith('    ')) break;
+        b.code.push(body.slice(4));
+        b.codeCols.push(tabbed ? -1 : base + 4);
+      }
+      n--;
+      while (b.code.length && b.code[b.code.length - 1].trim() === '') b.code.pop();
+      out.push(b);
+      continue;
+    }
+    open = block('para', n, quote, lists.length);
+    add(rest.trimStart(), n, col + lead);
+  }
+  close();
+  return out;
+}
+
+// ---- setting the page ----------------------------------------------------------------------------------------------
+
+/** The faces text is set in; the app gives each a font. */
+export const F_BODY = 0, F_BOLD = 1, F_ITALIC = 2, F_CODE = 3, F_H1 = 4, F_H2 = 5, F_H3 = 6;
+/** What a run or a box is, for its colour. Runs of code may also carry a token kind (K_TOKEN + kind). */
+export const K_TEXT = 0, K_DIM = 1, K_LINK = 2, K_HEAD = 3, K_CODE = 4, K_TOKEN = 16;
+export const B_CODE = 0, B_INLINE = 1, B_QUOTE = 2, B_RULE = 3, B_LINE = 4, B_HEAD = 5, B_BOX = 6, B_BOX_DONE = 7, B_STRIKE = 8, B_UNDER = 9;
+
+export interface Run {
+  x: number; y: number; w: number; h: number;
+  face: number;
+  kind: number;
+  text: string;
+  link: string;
+  /** Where the text is in the file (col -1: not the file's own characters). */
+  line: number;
+  col: number;
+}
+export interface Box { x: number; y: number; w: number; h: number; kind: number }
+
+export interface Faces {
+  /** The height of a line set in a face. */
+  lineH(face: number): number;
+  /** The width of a character in a face. */
+  advance(face: number, cp: number): number;
+  /** One unit of spacing: what a point is on this screen at this size of text. */
+  unit: number;
+}
+
+export interface Page {
+  /** In order down the page. */
+  runs: Run[];
+  boxes: Box[];
+  height: number;
+  /** Where source lines are on the page: lines[i] is at ys[i]; both ascend. */
+  lines: number[];
+  ys: number[];
+}
+
+export type Tokens = (text: string[], lang: string) => number[][];
+
+function widthOf(F: Faces, face: number, text: string): number {
+  let w = 0;
+  for (let i = 0; i < text.length; i++) {
+    let cp = text.charCodeAt(i);
+    if (cp >= 0xd800 && cp < 0xdc00 && i + 1 < text.length) { cp = text.codePointAt(i)!; i++; }
+    if (cp >= 32) w += F.advance(face, cp);
+  }
+  return w;
+}
+
+/** Characters a line may break before or after without a space: CJK and the like. */
+function breaksAnywhere(cp: number): boolean {
+  return (cp >= 0x2e80 && cp < 0xa4d0) || (cp >= 0xac00 && cp < 0xd7a4) || (cp >= 0xf900 && cp < 0xfb00) || (cp >= 0xff00 && cp < 0xffef) || cp >= 0x1f000;
+}
+
+/**
+ * Set spans as lines no wider than `width`, starting at (x, y). Returns the y below the last line. `align`: 0 left,
+ * 1 centre, 2 right.
+ */
+function flow(page: Page, F: Faces, spans: Span[], x: number, y: number, width: number, base: number, kind: number, align = 0): number {
+  interface Piece { text: string; w: number; face: number; span: Span; off: number; space: boolean }
+  let line: Piece[] = [];
+  let used = 0;
+  const lineH = F.lineH(base);
+  const faceOf = (sp: Span): number => (sp.code ? F_CODE : base >= F_H1 ? base : sp.bold || base === F_BOLD ? F_BOLD : sp.italic ? F_ITALIC : F_BODY);
+  const pad = Math.round(F.unit * 4);   // room at each side of inline code
+
+  const end = (): void => {
+    while (line.length && line[line.length - 1].space) used -= line.pop()!.w;
+    let px = x + (align === 1 ? Math.max(0, (width - used) / 2) : align === 2 ? Math.max(0, width - used) : 0);
+    px = Math.round(px);
+    let last: Run | null = null;
+    let lastSpan: Span | null = null;
+    for (const p of line) {
+      const sp = p.span;
+      const h = F.lineH(p.face);
+      if (last && lastSpan === sp && last.face === p.face && (sp.col < 0 || last.col + last.text.length === sp.col + p.off)) {
+        last.text += p.text;
+        last.w += p.w;
+      } else {
+        if (lastSpan !== sp) px += (lastSpan && lastSpan.code ? pad : 0) + (sp.code ? pad : 0);   // room at each side of inline code
+        last = { x: px, y, w: p.w, h: lineH, face: p.face, kind: sp.link ? K_LINK : sp.code ? K_CODE : kind, text: p.text, link: sp.link, line: sp.line, col: sp.col < 0 ? -1 : sp.col + p.off };
+        page.runs.push(last);
+        if (sp.code) page.boxes.push({ x: px - pad, y: y + Math.round((lineH - h) / 2) - Math.round(F.unit), w: 0, h: h + Math.round(F.unit * 2), kind: B_INLINE });
+        lastSpan = sp;
+      }
+      px += p.w;
+      if (sp.code) {
+        const b = page.boxes[page.boxes.length - 1];
+        b.w = px + pad - b.x;
+      }
+      if (sp.strike) page.boxes.push({ x: px - p.w, y: y + Math.round(lineH / 2), w: p.w, h: Math.max(1, Math.round(F.unit)), kind: B_STRIKE });
+      if (sp.link && !p.space) page.boxes.push({ x: px - p.w, y: y + Math.round(lineH / 2 + F.lineH(p.face) * 0.36), w: p.w, h: Math.max(1, Math.round(F.unit)), kind: B_UNDER });
+    }
+    y += lineH;
+    line = [];
+    used = 0;
+    codeOpen = null;
+  };
+
+  let codeOpen: Span | null = null;
+  for (const sp of spans) {
+    const face = faceOf(sp);
+    if (sp.text === '\n' && sp.col < 0 && !sp.code) { end(); continue; }
+    const t = sp.text;
+    let i = 0;
+    while (i < t.length) {
+      // One piece: a run of spaces, one character that breaks anywhere, or a word.
+      let j = i;
+      let cp = t.codePointAt(i)!;
+      const space = cp === 32 || cp === 9;
+      if (space) { while (j < t.length && (t.charCodeAt(j) === 32 || t.charCodeAt(j) === 9)) j++; }
+      else if (breaksAnywhere(cp)) j += cp > 0xffff ? 2 : 1;
+      else {
+        while (j < t.length) {
+          cp = t.codePointAt(j)!;
+          if (cp === 32 || cp === 9 || breaksAnywhere(cp)) break;
+          j += cp > 0xffff ? 2 : 1;
+        }
+      }
+      let text = t.slice(i, j);
+      let w = widthOf(F, face, text);
+      const extra = sp.code && codeOpen !== sp ? pad * 2 : 0;
+      if (space && line.length === 0 && !sp.code) { i = j; continue; }   // a line does not start with a space
+      if (!space && used + w + extra > width && line.length > 0) end();
+      // A word wider than the line is cut where the line ends.
+      while (!space && w + extra > width && text.length > 1) {
+        let k = 0, part = 0;
+        while (k < text.length) {
+          const c = text.codePointAt(k)!;
+          const a = F.advance(face, c);
+          if (part + a + extra > width - used && k > 0) break;
+          part += a;
+          k += c > 0xffff ? 2 : 1;
+        }
+        if (k >= text.length) break;
+        line.push({ text: text.slice(0, k), w: part, face, span: sp, off: i, space: false });
+        used += part + extra;
+        codeOpen = sp.code ? sp : null;
+        end();
+        i += k;
+        text = text.slice(k);
+        w = widthOf(F, face, text);
+      }
+      line.push({ text, w, face, span: sp, off: i, space });
+      used += w + (sp.code && codeOpen !== sp ? pad * 2 : 0);
+      codeOpen = sp.code ? sp : null;
+      i = j;
+    }
+    if (!sp.code) codeOpen = null;
+  }
+  if (line.length > 0) end();
+  return y;
+}
+
+/** Set the blocks of a file as a page `width` wide. `tokens` colours the lines of a code block. */
+export function setPage(blocks: Block[], width: number, F: Faces, tokens: Tokens, lineCount: number): Page {
+  const page: Page = { runs: [], boxes: [], height: 0, lines: [], ys: [] };
+  const u = F.unit;
+  const bodyH = F.lineH(F_BODY);
+  const codeH = F.lineH(F_CODE);
+  const codeW = F.advance(F_CODE, 77);
+  let y = Math.round(u * 28);
+  let prev: Block | null = null;
+  const mark = (line: number, at: number): void => {
+    const n = page.lines.length;
+    if (n > 0 && (line <= page.lines[n - 1] || at <= page.ys[n - 1])) return;
+    page.lines.push(line);
+    page.ys.push(at);
+  };
+
+  for (const b of blocks) {
+    // The room above a block: more before a heading, none between the items of one list.
+    let gap = Math.round(bodyH * 0.6);
+    if (b.kind === 'heading') gap = prev ? Math.round(bodyH * (b.level <= 2 ? 1.1 : 0.9)) : 0;
+    else if (b.kind === 'item' && prev && (prev.kind === 'item' || prev.depth >= b.depth) && prev.kind !== 'heading') gap = Math.round(bodyH * 0.2);
+    else if (prev && prev.kind === 'item' && b.depth >= prev.depth && b.depth > 0) gap = Math.round(bodyH * 0.3);
+    if (!prev) gap = 0;
+    const quoteGapFrom = y;
+    y += gap;
+
+    const quoteW = Math.round(u * 20);
+    const left = b.quote * quoteW + b.depth * Math.round(u * 26);
+    const w = Math.max(Math.round(u * 80), width - left);
+    const top = y;
+    mark(b.line, top);
+
+    if (b.kind === 'heading') {
+      const face = b.level === 1 ? F_H1 : b.level === 2 ? F_H2 : b.level === 3 ? F_H3 : F_BOLD;
+      y = flow(page, F, b.spans, left, y, w, face, b.level >= 6 ? K_DIM : K_HEAD);
+      if (b.level <= 2) {
+        y += Math.round(bodyH * 0.3);
+        page.boxes.push({ x: left, y, w, h: Math.max(1, Math.round(u)), kind: B_HEAD });
+        y += Math.max(1, Math.round(u));
+      }
+    } else if (b.kind === 'para') {
+      y = flow(page, F, b.spans, left, y, w, F_BODY, K_TEXT);
+    } else if (b.kind === 'item') {
+      const mx = left - Math.round(u * 26);
+      if (b.task >= 0) {
+        const side = Math.round(u * 13);
+        page.boxes.push({ x: mx + Math.round(u * 4), y: y + Math.round((bodyH - side) / 2), w: side, h: side, kind: b.task ? B_BOX_DONE : B_BOX });
+      } else {
+        const mw = widthOf(F, F_BODY, b.marker);
+        page.runs.push({ x: b.marker === '•' ? mx + Math.round(u * 8) : left - mw - Math.round(u * 6), y, w: mw, h: bodyH, face: F_BODY, kind: K_DIM, text: b.marker, link: '', line: -1, col: -1 });
+      }
+      y = b.spans.length ? flow(page, F, b.spans, left, y, w, F_BODY, b.task === 1 ? K_DIM : K_TEXT) : y + bodyH;
+    } else if (b.kind === 'rule') {
+      y += Math.round(bodyH * 0.4);
+      page.boxes.push({ x: left, y, w, h: Math.max(2, Math.round(u * 2)), kind: B_RULE });
+      y += Math.max(2, Math.round(u * 2)) + Math.round(bodyH * 0.4);
+    } else if (b.kind === 'code') {
+      const pad = Math.round(u * 14);
+      const cols = Math.max(8, Math.floor((w - pad * 2) / codeW));
+      const kinds = tokens(b.code, b.lang);
+      const box: Box = { x: left, y, w, h: 0, kind: B_CODE };
+      page.boxes.push(box);
+      y += pad;
+      for (let i = 0; i < b.code.length; i++) {
+        const text = b.code[i];
+        const tk = kinds[i] ?? [];
+        const at = b.codeLine + i, col0 = b.codeCols[i] ?? -1;
+        mark(at, y);
+        // A line longer than the block goes on below, cut where the block ends.
+        let used = 0, px = left + pad, t = 0;
+        let run: Run | null = null;
+        if (text.length === 0) { y += codeH; continue; }
+        for (let k = 0; k < text.length; ) {
+          let cp = text.codePointAt(k)!;
+          const n = cp > 0xffff ? 2 : 1;
+          if (cp === 9) cp = 32;
+          const a = F.advance(F_CODE, cp);
+          const cellsOf = Math.max(1, Math.round(a / codeW));
+          if (used + cellsOf > cols && used > 0) {
+            y += codeH; px = left + pad; used = 0; run = null;
+          }
+          while (t < tk.length && tk[t] <= k) t += 2;
+          const kind = K_TOKEN + (t < tk.length ? tk[t + 1] : 0);
+          if (run && run.kind === kind && cp !== 32) { run.text += text.slice(k, k + n); run.w += a; }
+          else if (cp === 32) run = null;
+          else {
+            run = { x: px, y, w: a, h: codeH, face: F_CODE, kind, text: text.slice(k, k + n), link: '', line: at, col: col0 < 0 ? -1 : col0 + k };
+            page.runs.push(run);
+          }
+          px += a; used += cellsOf; k += n;
+        }
+        y += codeH;
+      }
+      y += pad;
+      box.h = y - box.y;
+    } else if (b.kind === 'table') {
+      const pad = Math.round(u * 12);
+      const n = b.align.length;
+      // Each column as wide as its widest cell; when that is too much, the wide ones give way in proportion.
+      const want: number[] = new Array(n).fill(0);
+      for (let r = 0; r < b.rows.length; r++) {
+        for (let c = 0; c < n; c++) {
+          let cw = 0;
+          for (const sp of b.rows[r][c]) cw += widthOf(F, sp.code ? F_CODE : r === 0 || sp.bold ? F_BOLD : F_BODY, sp.text) + (sp.code ? Math.round(u * 8) : 0);
+          want[c] = Math.max(want[c], Math.ceil(cw) + 1);
+        }
+      }
+      const room = w - pad * 2 * n - (n + 1);
+      let total = 0;
+      for (const v of want) total += v;
+      const widths = want.slice();
+      if (total > room) {
+        const least = Math.round(u * 70);
+        const fair = room / n;
+        let fixed = 0, loose = 0;
+        for (const v of want) { if (v <= fair) fixed += v; else loose += v; }
+        for (let c = 0; c < n; c++) if (want[c] > fair) widths[c] = Math.max(least, Math.floor(((room - fixed) * want[c]) / loose));
+      }
+      let tw = n + 1;
+      for (const v of widths) tw += v + pad * 2;
+      const line = Math.max(1, Math.round(u));
+      const x0 = left;
+      page.boxes.push({ x: x0, y, w: tw, h: line, kind: B_LINE });
+      const tableTop = y;
+      y += line;
+      for (let r = 0; r < b.rows.length; r++) {
+        mark(b.line + (r === 0 ? 0 : r + 1), y);
+        const rowTop = y;
+        let bottom = y;
+        let cx = x0 + line;
+        if (r === 0) page.boxes.push({ x: x0, y, w: tw, h: 0, kind: B_INLINE });
+        const headBox = r === 0 ? page.boxes[page.boxes.length - 1] : null;
+        for (let c = 0; c < n; c++) {
+          const endY = flow(page, F, b.rows[r][c], cx + pad, rowTop + Math.round(u * 7), widths[c], r === 0 ? F_BOLD : F_BODY, K_TEXT, b.align[c]);
+          bottom = Math.max(bottom, endY, rowTop + Math.round(u * 7) + bodyH);
+          cx += widths[c] + pad * 2 + line;
+        }
+        y = bottom + Math.round(u * 7);
+        if (headBox) headBox.h = y - rowTop;
+        page.boxes.push({ x: x0, y, w: tw, h: line, kind: B_LINE });
+        y += line;
+      }
+      let cx = x0;
+      for (let c = 0; c <= n; c++) {
+        page.boxes.push({ x: cx, y: tableTop, w: line, h: y - tableTop, kind: B_LINE });
+        cx += (widths[c] ?? 0) + pad * 2 + line;
+      }
+    }
+
+    for (let q = 0; q < b.quote; q++) {
+      // The bar of a quote runs through the room between its blocks.
+      const from = prev && prev.quote > q ? quoteGapFrom : top;
+      page.boxes.push({ x: q * quoteW, y: from, w: Math.max(2, Math.round(u * 3)), h: y - from, kind: B_QUOTE });
+    }
+    prev = b;
+  }
+  page.height = y + Math.round(u * 40);
+  mark(Math.max(lineCount, page.lines.length ? page.lines[page.lines.length - 1] + 1 : 1), page.height);
+  // Flowing a table's cells puts later runs above earlier ones: order by place, so that a range of y is a range of runs.
+  page.runs.sort((a, b) => a.y - b.y || a.x - b.x);
+  return page;
+}
+
+/** The place on the page of a source line (with a fraction: how far towards the next marked line). */
+export function yOfLine(page: Page, top: number): number {
+  const L = page.lines, Y = page.ys;
+  if (L.length === 0) return 0;
+  if (top <= L[0]) return top <= 0 ? 0 : Y[0] * (top / Math.max(1, L[0]));
+  let lo = 0, hi = L.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (L[mid] <= top) lo = mid; else hi = mid - 1; }
+  if (lo >= L.length - 1) return Y[L.length - 1];
+  return Y[lo] + ((top - L[lo]) / (L[lo + 1] - L[lo])) * (Y[lo + 1] - Y[lo]);
+}
+
+/** The source line at a place on the page; the inverse of yOfLine. */
+export function lineOfY(page: Page, y: number): number {
+  const L = page.lines, Y = page.ys;
+  if (L.length === 0) return 0;
+  if (y <= Y[0]) return Y[0] > 0 ? L[0] * (Math.max(0, y) / Y[0]) : L[0];
+  let lo = 0, hi = L.length - 1;
+  while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (Y[mid] <= y) lo = mid; else hi = mid - 1; }
+  if (lo >= L.length - 1) return L[L.length - 1];
+  return L[lo] + ((y - Y[lo]) / (Y[lo + 1] - Y[lo])) * (L[lo + 1] - L[lo]);
+}

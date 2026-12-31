@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -20,7 +20,7 @@ const CMD_CLOSE_WINDOW = 21;
 const CMD_LOOK_AUTO = 23;
 const CMD_LOOK_LIGHT = 24;
 const CMD_LOOK_DARK = 25;
-const FONT_KINDS: FontKind[] = ['mono', 'ui', 'ui-semibold', 'mono-semibold'];
+const FONT_KINDS: FontKind[] = ['mono', 'ui', 'ui-semibold', 'mono-semibold', 'ui-italic'];
 const CURSORS = ['default', 'pointer', 'col-resize', 'text'];
 const POINTER_KIND: Record<string, number> = { move: 0, down: 1, up: 2, leave: 3 };
 
@@ -98,11 +98,13 @@ function opened(folder: string): void {
 type Look = 'auto' | 'light' | 'dark';
 const choiceFile = join(stateDir, 'view');
 let wrapLines = false;
+let pages = false;
 let look: Look = 'auto';
 function readChoices(): void {
   try {
     for (const line of readFileSync(choiceFile, 'utf8').split('\n')) {
       if (line === 'wrap=1') wrapLines = true;
+      if (line === 'preview=1') pages = true;
       else if (line === 'look=light' || line === 'look=dark') look = line.slice(5) as Look;
     }
   } catch { /* nothing chosen yet */ }
@@ -112,7 +114,7 @@ function writeChoices(): void {
   try {
     mkdirSync(stateDir, { recursive: true });
     const draft = `${choiceFile}.${process.pid}`;
-    writeFileSync(draft, `wrap=${wrapLines ? 1 : 0}\nlook=${look}\n`);
+    writeFileSync(draft, `wrap=${wrapLines ? 1 : 0}\nlook=${look}\npreview=${pages ? 1 : 0}\n`);
     renameSync(draft, choiceFile);
   } catch { /* not worth failing over */ }
 }
@@ -168,6 +170,12 @@ const hostApp: HostApp = {
   copy(text) { copyText(text); },
   readImage(path) { return readImage(path, 4096); },
   setCursor(kind) { win?.setCursor(CURSORS[kind] ?? 'default'); },
+  openLink(url) {
+    if (!/^(https?:\/\/|mailto:)/i.test(url)) return;
+    const child = spawn('/usr/bin/open', [url], { detached: true, stdio: 'ignore' });
+    child.on('error', () => { /* nowhere to say so */ });
+    child.unref();
+  },
   reveal(path) {
     const child = spawn('/usr/bin/open', ['-R', path], { detached: true, stdio: 'ignore' });
     child.on('error', () => { /* nothing to show it in */ });
@@ -188,6 +196,7 @@ class Viewer extends Scene {
     // Before the first frame is drawn, so that a light window never shows a dark one.
     app.setTheme(startDark);
     app.setWrap(wrapLines);
+    app.setPreview(pages);
   }
   update() {
     if (!app || !atlas) return;
@@ -275,6 +284,7 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'drop') app.setDropping(v === '1');
     else if (k === 'command') app.command(a);
     else if (k === 'look') app.setTheme(v !== 'light');
+    else if (k === 'preview') app.setPreview(v !== '0');
     else if (k === 'wait') { for (let i = 0; i < a; i++) tick(); }
     tick();
   }
@@ -317,7 +327,7 @@ function run(startPath: string): void {
     ] },
     { title: '显示', items: [
       { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },
-      null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR }, { title: '自动换行', id: CMD_TOGGLE_WRAP, checked: wrapLines },
+      null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR }, { title: '自动换行', id: CMD_TOGGLE_WRAP, checked: wrapLines }, { title: '预览 Markdown', key: 'V', id: CMD_TOGGLE_PREVIEW, checked: pages },
       null, { title: '外观跟随系统', id: CMD_LOOK_AUTO, checked: look === 'auto' }, { title: '浅色', id: CMD_LOOK_LIGHT, checked: look === 'light' }, { title: '深色', id: CMD_LOOK_DARK, checked: look === 'dark' },
     ] },
   ];
@@ -346,6 +356,12 @@ function run(startPath: string): void {
     if (!app) return;
     handle(e);
     syncInput();
+    // The choice of pages over source is also made in the window itself (the button in the bar).
+    if (app.previewOn !== pages) {
+      pages = app.previewOn;
+      writeChoices();
+      w.setMenus(menus());
+    }
   };
   const handle = (e: WindowEvent): void => {
     if (!app) return;

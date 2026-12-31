@@ -8,6 +8,7 @@ export const ICON_IMAGE = 5;
 export const ICON_CHEVRON = 6;
 export const ICON_SEARCH = 7;
 export const ICON_CLOSE = 8;
+export const ICON_EYE = 9;
 
 // Shapes are described on a 16 x 16 grid as signed distances (negative inside).
 function box(u: number, v: number, x: number, y: number, w: number, h: number, r: number): number {
@@ -58,6 +59,11 @@ function shade(kind: number, u: number, v: number, k: number): number {
   }
   if (kind === ICON_CLOSE) {
     return fill(Math.min(segment(u, v, 4.8, 4.8, 11.2, 11.2), segment(u, v, 11.2, 4.8, 4.8, 11.2)) - 0.65);
+  }
+  if (kind === ICON_EYE) {
+    // An eye: the outline where two circles overlap, and a pupil.
+    const lens = Math.max(Math.hypot(u - 8, v - 12.6) - 7.9, Math.hypot(u - 8, v - 3.4) - 7.9);
+    return Math.max(rim(lens, 1.25), fill(Math.hypot(u - 8, v - 8) - 1.9));
   }
   return 0;
 }
