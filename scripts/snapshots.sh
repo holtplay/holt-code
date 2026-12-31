@@ -19,6 +19,7 @@ shot zoom "$ROOT/src/syntax.ts" --do command=1 --do command=1 --do command=1
 shot no-sidebar "$ROOT/src/paint.ts" --do command=6
 shot find "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=8
 shot find-choices "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=29 --do command=8
+shot find-words "$ROOT/scripts/sample-find.txt" --do command=7 --do type=total --do command=29
 shot drop "$ROOT" --do drop=1
 shot image "$ROOT/docs/screenshot.png"
 shot image-zoom "$ROOT/docs/screenshot.png" --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do wheel=300,200

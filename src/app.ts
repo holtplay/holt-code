@@ -203,22 +203,28 @@ const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
 /** Whether a character is part of a word of code: a letter, a digit, _ or $. */
+/** What Unicode has for a letter, a mark set on one, or a digit. */
+const LETTER = /[\p{L}\p{M}\p{N}]/u;
+
 /**
- * A letter for find's whole words: the letters of names, and past ASCII every character but those that end a
- * word as a space does: marks and signs, and the characters of the scripts that are written without spaces.
+ * Whether a word goes on through the character at `i` of a line (`i` may be the second half of one): it is a
+ * letter of a name, or past ASCII a letter by Unicode, but not of a script that is written without spaces
+ * between words (Chinese, Japanese, Thai and their neighbours), where a character ends a word as a space does.
  */
-function isFindLetter(c: number): boolean {
+function wordGoesOn(s: string, i: number): boolean {
+  let c = s.charCodeAt(i);
   if (c < 128) return isWordCode(c);
-  if (c < 0xc0) return c === 0xaa || c === 0xb5 || c === 0xba;   // of Latin-1's signs, the three that are letters
-  if (c === 0xd7 || c === 0xf7 || c === 0x37e || c === 0x387) return false;   // times, divided by, the Greek marks
-  if (c === 0x5be || c === 0x5c3 || c === 0x60c || c === 0x61b || c === 0x61f || c === 0x6d4 || c === 0x964 || c === 0x965) return false;
-  if (c >= 0x2000 && c <= 0x2bff) return false;   // punctuation, arrows, signs of mathematics, shapes
-  if (c >= 0x2e00 && c <= 0xa4cf) return false;   // more punctuation; Chinese, Japanese and Yi
-  if (c >= 0xd800 && c <= 0xdfff) return false;   // halves of characters past the first plane: pictures mostly
-  if (c >= 0xf900 && c <= 0xfaff) return false;
-  if (c >= 0xfe10 && c <= 0xfe6f) return false;
-  if (c >= 0xff00 && c <= 0xffef) return false;   // the full-width forms
-  return true;
+  let ch = s.charAt(i);
+  if (c >= 0xdc00 && c < 0xe000 && i > 0) { i--; c = s.charCodeAt(i); }
+  if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) {
+    ch = s.slice(i, i + 2);
+    c = s.codePointAt(i)!;
+  }
+  if ((c >= 0xe00 && c <= 0x109f) || (c >= 0x1780 && c <= 0x17ff)) return false;   // Thai, Lao, Tibetan, Burmese; Khmer
+  if (c >= 0x2e80 && c <= 0xa4cf) return c >= 0x3130 && c <= 0x318f;   // Chinese, Japanese, Yi; the Korean letters among them
+  if ((c >= 0xf900 && c <= 0xfaff) || (c >= 0xff66 && c <= 0xff9f) || c >= 0x20000) return false;
+  if (c >= 0xfe00 && c <= 0xfe0f) return false;   // what only chooses how the character before it is drawn
+  return LETTER.test(ch);
 }
 
 function isWordCode(c: number): boolean {
@@ -1037,12 +1043,12 @@ export class App {
     if (!this.findOpen || !doc || !doc.isText || q.length === 0) return;
     const n = q.length;
     // A whole word: where the text sought starts or ends with a letter, no letter stands against it there.
-    const wordStart = whole && isFindLetter(q.charCodeAt(0)), wordEnd = whole && isFindLetter(q.charCodeAt(n - 1));
+    const wordStart = whole && wordGoesOn(q, 0), wordEnd = whole && wordGoesOn(q, n - 1);
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
       const line = exact ? doc.lines[i] : fold(doc.lines[i]);
       let at = line.indexOf(q);
       while (at >= 0 && this.matches.length < 20000) {
-        if ((wordStart && at > 0 && isFindLetter(line.charCodeAt(at - 1))) || (wordEnd && at + n < line.length && isFindLetter(line.charCodeAt(at + n)))) {
+        if ((wordStart && at > 0 && wordGoesOn(line, at - 1)) || (wordEnd && at + n < line.length && wordGoesOn(line, at + n))) {
           at = line.indexOf(q, at + 1);
           continue;
         }
