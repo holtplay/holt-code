@@ -2061,6 +2061,7 @@ export class App {
 
   pointer(kind: number, x: number, y: number, button: number, clicks: number, mods: number): void {
     this.layout();
+    if (kind === POINTER_LEAVE && this.drag === 'tab') return;   // a tab in hand stays where the pointer was last
     this.mx = x;
     this.my = y;
     if (kind === POINTER_LEAVE) {
@@ -2073,7 +2074,7 @@ export class App {
         this.pick = -1;
         this.recents = this.host.recent();   // another window may have opened a folder meanwhile
       }
-      if (this.drag !== 'tab') this.mx = this.my = -1;   // a tab in hand stays where the pointer was last
+      this.mx = this.my = -1;
       return;
     }
 
