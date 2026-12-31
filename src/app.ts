@@ -6,7 +6,7 @@ import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER,
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
   lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Run,
-  spotAt, compareSpots, wordAround, blockAround, textBetween, type Spot,
+  MARK, spotAt, compareSpots, wordAround, blockAround, textBetween, type Spot,
 } from './markdown.ts';
 import { FONT_CODE, FONT_UI, FONT_UI_BOLD, GlyphAtlas, Layer, PictureView, type Picture } from './paint.ts';
 import {
@@ -2027,6 +2027,24 @@ export class App {
     const L = this.codeL;
     const x0 = this.pageX() - Math.round(this.scrollX), y0 = this.codeTop - Math.round(this.scrollY);
     const top = this.scrollY, bottom = this.scrollY + this.codeViewH();
+    const runs = page.runs;
+    let lo = 0, hi = runs.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= top) lo = mid + 1; else hi = mid; }
+    // What is selected lies under everything else of the page, so that the lines through and under words stay seen.
+    const picked = this.pageSelection();
+    for (let i = Math.max(0, lo - 64); picked && i < runs.length && runs[i].y <= bottom; i++) {
+      const r = runs[i];
+      if (r.y + r.h <= top || r.seq < picked[0].seq || r.seq > picked[1].seq || r.cell === MARK) continue;
+      const font = FACE_FONT[r.face];
+      const from = r.seq === picked[0].seq ? picked[0].off : 0, to = r.seq === picked[1].seq ? picked[1].off : r.text.length;
+      const tab = r.text === '\t';
+      const a = tab ? (from > 0 ? r.w : 0) : L.measure(font, r.text.slice(0, from));
+      let b = tab ? (to > 0 ? r.w : 0) : to === r.text.length ? r.w : L.measure(font, r.text.slice(0, to));
+      // To the next run of the same line when that is taken too, so that the room between them is not a hole.
+      const next = r.seq < picked[1].seq ? page.reading[r.seq + 1] : null;
+      if (next && next.y === r.y && next.cell === r.cell && next.block === r.block && next.x > r.x + b) b = next.x - r.x;
+      if (b > a) L.rect(x0 + r.x + a, y0 + r.y, b - a, r.h, C.selection, 0.85);
+    }
     for (const b of page.boxes) {
       if (b.y + b.h < top || b.y > bottom) continue;
       const x = x0 + b.x, y = y0 + b.y;
@@ -2050,27 +2068,13 @@ export class App {
       const my = lineRuns && lineRuns.length ? lineRuns[0].y : box.y, mh = lineRuns && lineRuns.length ? lineRuns[0].h : box.h;
       L.rect(x0 - this.px(14), y0 + my + this.px(3), this.px(3), mh - this.px(6), C.accent, 1, this.px(1.5));
     }
-    const runs = page.runs;
-    let lo = 0, hi = runs.length;
-    while (lo < hi) { const mid = (lo + hi) >> 1; if (runs[mid].y + runs[mid].h <= top) lo = mid + 1; else hi = mid; }
     const matches = this.matches;
     const qn = this.findQuery.length;
-    const picked = this.pageSelection();
     for (let i = Math.max(0, lo - 64); i < runs.length && runs[i].y <= bottom; i++) {
       const r = runs[i];
       if (r.y + r.h <= top) continue;
       const font = FACE_FONT[r.face];
       const x = x0 + r.x, y = y0 + r.y;
-      if (picked && r.seq >= picked[0].seq && r.seq <= picked[1].seq) {
-        const from = r.seq === picked[0].seq ? picked[0].off : 0, to = r.seq === picked[1].seq ? picked[1].off : r.text.length;
-        const tab = r.text === '\t';
-        const a = tab ? (from > 0 ? r.w : 0) : L.measure(font, r.text.slice(0, from));
-        let b = tab ? (to > 0 ? r.w : 0) : to === r.text.length ? r.w : L.measure(font, r.text.slice(0, to));
-        // To the next run of the same line when that is taken too, so that the room between them is not a hole.
-        const next = r.seq < picked[1].seq ? page.reading[r.seq + 1] : null;
-        if (next && next.y === r.y && next.cell === r.cell && next.block === r.block && next.x > r.x + b) b = next.x - r.x;
-        if (b > a) L.rect(x + a, y, b - a, r.h, C.selection, 0.85);
-      }
       if (matches.length > 0 && r.col >= 0 && qn > 0) {
         let a = 0, z = matches.length;
         while (a < z) { const mid = (a + z) >> 1; if (matches[mid].line < r.line) a = mid + 1; else z = mid; }
