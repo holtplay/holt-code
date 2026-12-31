@@ -2349,24 +2349,38 @@ export class App {
           G.rect(x0, y0 + r0 * lineH, this.gutterW, (r1 - r0) * lineH, C.accent, 0.16);
         }
 
-        for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
-          const col = this.matches[mi].col;
-          if (r1 < count && col >= rows.starts[r1]) continue;   // on a row below the pane
-          if (r0 > 0 && col + qn <= rows.starts[r0]) continue;   // on a row above it
-          this.band(line, rows, col, col + qn, false, r0, r1, y0, originX, 1, C.match, mi === this.matchIndex ? C.matchOn : C.matchOff, this.px(3));
-        }
-
         if (echo) {
-          let seen = 0;
-          for (let at = line.indexOf(echo); at >= 0 && seen < 2000; at = line.indexOf(echo, at + echo.length)) {
+          // Of a line that is not folded, only what is in view is looked at: a line can be very long.
+          const single = count === 1;
+          let from = 0, to = line.length;
+          if (single && line.length > 2000) {
+            from = Math.max(0, this.xToCol(line, rows, 0, textLeft - originX) - echo.length);
+            to = Math.min(line.length, this.xToCol(line, rows, 0, right - originX) + echo.length);
+          }
+          let seen = 0, tried = 0;
+          let known = from, cells = single ? this.cellsTo(line, from) : 0;   // cells up to a character already walked to
+          for (let at = line.indexOf(echo, from); at >= 0 && at < to && seen < 2000 && tried < 20000; at = line.indexOf(echo, at + echo.length)) {
+            tried++;
             const end = at + echo.length;
             if (r1 < count && at >= rows.starts[r1]) break;   // on a row below the pane, and so are the rest
             if (r0 > 0 && end <= rows.starts[r0]) continue;   // on a row above it
             if ((at > 0 && isWordCode(line.charCodeAt(at - 1))) || (end < line.length && isWordCode(line.charCodeAt(end)))) continue;
             if (sel && i === sel[0].line && at === sel[0].col) continue;   // the one that is selected
             seen++;
-            this.band(line, rows, at, end, false, r0, r1, y0, originX, 1, C.selection, 0.45, this.px(3));
+            if (single) {
+              cells = this.cellsTo(line, at, known, cells);
+              const wide = this.cellsTo(line, end, at, cells);
+              known = at;
+              L.rect(originX + cells * cellW, y0 + 1, (wide - cells) * cellW, lineH - 2, C.selection, 0.45, this.px(3));
+            } else this.band(line, rows, at, end, false, r0, r1, y0, originX, 1, C.selection, 0.45, this.px(3));
           }
+        }
+
+        for (; mi < this.matches.length && this.matches[mi].line === i; mi++) {
+          const col = this.matches[mi].col;
+          if (r1 < count && col >= rows.starts[r1]) continue;   // on a row below the pane
+          if (r0 > 0 && col + qn <= rows.starts[r0]) continue;   // on a row above it
+          this.band(line, rows, col, col + qn, false, r0, r1, y0, originX, 1, C.match, mi === this.matchIndex ? C.matchOn : C.matchOff, this.px(3));
         }
 
         if (sel && i >= sel[0].line && i <= sel[1].line) {
