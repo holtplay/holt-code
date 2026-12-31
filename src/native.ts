@@ -5,6 +5,7 @@ import '@holtjs/stage/webgpu';
 import { open as openGpu, readPixels, resize as resizeGpu } from 'tsn:gpu';
 import { copyText, createWindow, pickPath, readImage, type Window, type WindowEvent } from 'tsn:window';
 import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 'tsn:text';
+import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -14,6 +15,7 @@ import { GlyphAtlas, type HostText } from './paint.ts';
 
 const CMD_OPEN = 10;
 const CMD_CLOSE = 11;
+const CMD_NEW_WINDOW = 12;
 const FONT_KINDS: FontKind[] = ['mono', 'ui', 'ui-semibold', 'mono-semibold'];
 const CURSORS = ['default', 'pointer', 'col-resize', 'text'];
 const POINTER_KIND: Record<string, number> = { move: 0, down: 1, up: 2, leave: 3 };
@@ -140,13 +142,29 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
   writeBmp(out, readPixels());
 }
 
+// ---- another window ---------------------------------------------------------------------------------------------------
+// Every window is its own process: a new window starts this program again. `--window N` tells it which one it is, so
+// it opens empty and a little down and to the right of the one before.
+let windowIndex = 0;
+let windowsOpened = 0;
+function openNewWindow(): void {
+  const args = ['--window', String(windowIndex + ++windowsOpened)];
+  const exe = process.execPath;
+  const inApp = exe.indexOf('.app/Contents/MacOS/');
+  const child = inApp >= 0
+    ? spawn('/usr/bin/open', ['-n', exe.slice(0, inApp + 4), '--args', ...args], { detached: true, stdio: 'ignore' })
+    : spawn(exe, args, { detached: true, stdio: 'ignore' });
+  child.on('error', () => { /* no new window; this one is unaffected */ });
+  child.unref();
+}
+
 // ---- window mode ----------------------------------------------------------------------------------------------------
 function run(startPath: string): void {
   const w = createWindow({
     width: 1180, height: 760, title: 'Holt Code',
     menus: [
       { title: 'Holt Code', items: [] },
-      { title: '文件', items: [{ title: '打开…', key: 'o', id: CMD_OPEN }, null, { title: '关闭', key: 'w', id: CMD_CLOSE }] },
+      { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, null, { title: '关闭', key: 'w', id: CMD_CLOSE }] },
       { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
         null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
       ] },
@@ -159,7 +177,8 @@ function run(startPath: string): void {
   win = w;
   const game = start(w.layer, w.width, w.height, w.scale);
   frame(game, performance.now());   // creates the scene, so `app` exists from here on
-  const first = startPath || remembered();
+  if (windowIndex > 0) w.moveBy(28 * (windowIndex % 10), 28 * (windowIndex % 10));
+  const first = startPath || (windowIndex > 0 ? '' : remembered());
   if (first) openPath(first);
 
   w.onEvent = (e: WindowEvent) => {
@@ -170,6 +189,7 @@ function run(startPath: string): void {
     else if (e.type === 'menu') {
       if (e.id === CMD_OPEN) wantPick = true;
       else if (e.id === CMD_CLOSE) { w.close(); process.exit(0); }
+      else if (e.id === CMD_NEW_WINDOW) openNewWindow();
       else app.command(e.id);
     }
     else if (e.type === 'resize') {
@@ -197,6 +217,7 @@ for (let i = 0; i < args.length; i++) {
   else if (a === '--size') { const [sw, sh] = args[++i].split('x').map(Number); width = sw; height = sh; }
   else if (a === '--scale') scale = Number(args[++i]);
   else if (a === '--do') steps.push(args[++i]);
+  else if (a === '--window') windowIndex = Math.max(0, Number(args[++i]) | 0);
   else if (!a.startsWith('-')) path = resolve(a);
 }
 if (shot) {
