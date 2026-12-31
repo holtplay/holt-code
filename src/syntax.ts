@@ -73,7 +73,7 @@ const LANGS: Record<string, Language> = {
     co: 'True False None',
   }),
   rs: lang('Rust', 'code', {
-    line: ['//'], block: C_BLOCK, quotes: '"',
+    line: ['//'], block: C_BLOCK, quotes: '"\'',
     kw: 'as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait type unsafe use where while macro_rules',
     ty: 'bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize String Vec Option Result Box Rc Arc',
     co: 'true false None Some Ok Err',
@@ -285,6 +285,11 @@ const ST_MULTI = 100;
 const ST_FENCE = 200;
 const ST_TAG = 300;
 
+/** Whether a line that ends in this state leaves a string or a comment open (a tag that is open is neither). */
+export function leavesTextOpen(state: number): boolean {
+  return state !== 0 && state !== ST_TAG;
+}
+
 export interface LineTokens {
   tokens: number[];
   state: number;
@@ -472,7 +477,8 @@ export function tokenizeLine(s: string, state: number, lang: Language): LineToke
 
     if ((c === 34 || c === 39) && lang.quotes.indexOf(String.fromCharCode(c)) >= 0) {
       // A lone apostrophe in Rust lifetimes ('a) or prose is not a string.
-      if (c === 39 && lang.name === 'Rust' && s.charCodeAt(i + 2) !== 39 && s.charCodeAt(i + 1) !== 92) {
+      const wide = s.charCodeAt(i + 1) >= 0xd800 && s.charCodeAt(i + 1) < 0xdc00 ? 1 : 0;   // a character of two units
+      if (c === 39 && lang.name === 'Rust' && s.charCodeAt(i + 2 + wide) !== 39 && s.charCodeAt(i + 1) !== 92) {
         out.push(i + 1, T_PUNCT);
         i++;
         continue;
