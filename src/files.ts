@@ -336,7 +336,15 @@ const SEARCH_MAX_BYTES = 2 * 1024 * 1024;
 /** Lower case for comparing, but only where that keeps every character in its place (columns must stay true). */
 export function fold(text: string): string {
   const low = text.toLowerCase();
-  return low.length === text.length ? low : text;
+  if (low.length === text.length) return low;
+  // A letter whose small form is longer stays as it is, so that every place in the line keeps its number.
+  let out = '';
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charAt(i);
+    const small = ch.toLowerCase();
+    out += small.length === 1 ? small : ch;
+  }
+  return out;
 }
 
 function snippet(rel: string, line: number, text: string, start: number, at: number, end: number): Hit {

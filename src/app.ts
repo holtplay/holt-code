@@ -203,6 +203,15 @@ const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
 
 /** Whether a character is part of a word of code: a letter, a digit, _ or $. */
+/**
+ * A letter for find's whole words: the letters of names, and letters of the alphabets that have capitals.
+ * Marks, signs and the characters of scripts written without spaces end a word, as a space does.
+ */
+function isFindLetter(c: number): boolean {
+  if (c < 128) return isWordCode(c);
+  return (c >= 0xc0 && c <= 0x24f && c !== 0xd7 && c !== 0xf7) || (c >= 0x370 && c <= 0x52f);
+}
+
 function isWordCode(c: number): boolean {
   return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
 }
@@ -1019,12 +1028,12 @@ export class App {
     if (!this.findOpen || !doc || !doc.isText || q.length === 0) return;
     const n = q.length;
     // A whole word: where the text sought starts or ends with a letter, no letter stands against it there.
-    const wordStart = whole && isWordCode(q.charCodeAt(0)), wordEnd = whole && isWordCode(q.charCodeAt(n - 1));
+    const wordStart = whole && isFindLetter(q.charCodeAt(0)), wordEnd = whole && isFindLetter(q.charCodeAt(n - 1));
     for (let i = 0; i < doc.lines.length && this.matches.length < 20000; i++) {
       const line = exact ? doc.lines[i] : fold(doc.lines[i]);
       let at = line.indexOf(q);
       while (at >= 0 && this.matches.length < 20000) {
-        if ((wordStart && at > 0 && isWordCode(line.charCodeAt(at - 1))) || (wordEnd && at + n < line.length && isWordCode(line.charCodeAt(at + n)))) {
+        if ((wordStart && at > 0 && isFindLetter(line.charCodeAt(at - 1))) || (wordEnd && at + n < line.length && isFindLetter(line.charCodeAt(at + n)))) {
           at = line.indexOf(q, at + 1);
           continue;
         }
@@ -1163,7 +1172,7 @@ export class App {
   }
 
   private findField(): { x: number; y: number; w: number; h: number } {
-    const w = Math.min(this.px(280), Math.max(this.px(120), this.w - this.codeX - this.px(32)));
+    const w = Math.min(this.px(326), Math.max(this.px(166), this.w - this.codeX - this.px(32)));
     const h = this.px(26);
     return { x: this.w - w - this.px(10), y: this.tabH + Math.round((this.barH - h) / 2), w, h };
   }
@@ -2682,11 +2691,13 @@ export class App {
       const active = this.focus === 'find';
       B.rect(f.x, f.y, f.w, f.h, active ? C.accent : C.line, 1, this.px(6));
       B.rect(f.x + 1, f.y + 1, f.w - 2, f.h - 2, C.field, 1, this.px(5));
-      const count = this.findQuery ? `${this.matchIndex + 1}/${this.matches.length}` : '';
-      const countW = count ? B.measure(FONT_UI, count) + this.px(10) : 0;
-      const fy = this.uiTop(f.y, f.h, FONT_UI);
       const first = this.findChoice(1);
-      const textEnd = first.x - countW - this.px(4);
+      let count = this.findQuery ? `${this.matchIndex + 1}/${this.matches.length}` : '';
+      let countW = count ? B.measure(FONT_UI, count) + this.px(10) : 0;
+      // In a field with little room the count gives way to what is being typed.
+      if (first.x - countW - this.px(8) < f.x + this.px(9) + this.px(48)) { count = ''; countW = 0; }
+      const fy = this.uiTop(f.y, f.h, FONT_UI);
+      const textEnd = first.x - countW - this.px(8);
       if (active && !this.palette) this.field(B, FONT_UI, this.findQuery, f.x + this.px(9), fy, textEnd, f.y + this.px(6), f.h - this.px(12));
       else B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, textEnd);
       if (count) B.text(FONT_UI, count, first.x - countW, fy, this.matches.length ? C.dim : C.bad);
@@ -3230,7 +3241,13 @@ export class App {
     } else if (id === CMD_FIND_CASE || id === CMD_FIND_WORD) {
       if (id === CMD_FIND_CASE) this.findCase = !this.findCase;
       else this.findWord = !this.findWord;
-      this.search(true);
+      const was = this.matches[this.matchIndex];
+      this.search(!was);
+      if (was && this.matches.length > 0) {
+        // Stay on the match that was current, or go to the next one after where it was.
+        const at = this.matches.findIndex((m) => m.line > was.line || (m.line === was.line && m.col >= was.col));
+        this.showMatch(at >= 0 ? at : 0);
+      }
     } else if ((id === CMD_FIND_NEXT || id === CMD_FIND_PREVIOUS) && this.findOpen) {
       this.stepMatch(id === CMD_FIND_NEXT ? 1 : -1);
     }
