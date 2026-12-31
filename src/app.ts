@@ -460,7 +460,7 @@ export class App {
       if (t.doc.path.includes('\n') || t.doc.path.includes('\t')) continue;   // such a name does not fit a line
       if (i === this.tabAt) out[0] = String(out.length - 1);
       const top = i === this.tabAt ? this.top() : t.top;
-      out.push(`${t.kept ? 1 : 0}\t${t.doc.picture ? 0 : Math.round(top * 1000) / 1000}\t${t.doc.path}`);
+      out.push(`${t.kept ? 1 : 0}\t${t.doc.picture ? 0 : Math.floor(top * 1e6) / 1e6}\t${t.doc.path}`);
     }
     return out.join('\n');
   }
@@ -870,7 +870,7 @@ export class App {
     if (jump && this.matches.length > 0) {
       // Start from the first match at or below the top of the view, so typing does not throw the reader far away.
       // (By row: a folded line can be taller than the pane, with its start far above it.)
-      const top = Math.floor(this.scrollY / (this.lineH || 1));
+      const top = Math.ceil(this.scrollY / (this.lineH || 1));   // the first row that is wholly in view
       const map = this.map;
       let lo = 0, hi = this.matches.length;
       while (lo < hi) {
@@ -962,14 +962,15 @@ export class App {
     const cols = doc && this.wrap ? Math.max(4, Math.floor((this.codeViewW() - this.px(4) - this.px(18)) / this.cell)) : 0;
     if (map.doc === doc && map.cols === cols && map.cell === this.cell && map.lineH === this.lineH) return;
     const top = doc && map.doc === doc ? this.top() : -1;
-    // Widths for folding come from the kind of character, not from each glyph: measuring a glyph draws it into
-    // the atlas, and a file can hold far more distinct characters than are ever on screen.
+    // Measuring a glyph draws it into the atlas, and a file can hold far more distinct characters than are ever
+    // on screen. So the large blocks whose characters are all one width (CJK, hangul, emoji) are measured by one
+    // of their characters; only the few characters outside them are measured one by one.
     let wide = 0, emoji = 0;
     const cellsOf = (cp: number): number => {
-      if (cp < 0x1100) return 1;
-      if (cp >= 0x1f000 && cp < 0x20000) return emoji || (emoji = this.atlas.get(FONT_CODE, 0x1f600).advance / this.cell);
+      if (cp < 0x530) return 1;   // Latin, Greek, Cyrillic
       if (isWide(cp)) return wide || (wide = this.atlas.get(FONT_CODE, 0x4e2d).advance / this.cell);
-      return 1;
+      if (cp >= 0x1f000 && cp < 0x20000) return emoji || (emoji = this.atlas.get(FONT_CODE, 0x1f600).advance / this.cell);
+      return this.atlas.get(FONT_CODE, cp).advance / this.cell;
     };
     map.build(doc, doc ? doc.lines : [], cols, this.cell, this.lineH, cellsOf);
     if (top >= 0) this.scrollY = this.yOfTop(top);
