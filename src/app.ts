@@ -215,11 +215,13 @@ function wordGoesOn(s: string, i: number): boolean {
   let c = s.charCodeAt(i);
   if (c < 128) return isWordCode(c);
   let ch = s.charAt(i);
-  if (c >= 0xdc00 && c < 0xe000 && i > 0) { i--; c = s.charCodeAt(i); }
-  if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) {
+  // Half of a character past the first plane: the whole of it, when the other half is there.
+  if (c >= 0xdc00 && c < 0xe000 && i > 0 && s.charCodeAt(i - 1) >= 0xd800 && s.charCodeAt(i - 1) < 0xdc00) { i--; c = s.charCodeAt(i); }
+  if (c >= 0xd800 && c < 0xdc00 && s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) < 0xe000) {
     ch = s.slice(i, i + 2);
     c = s.codePointAt(i)!;
   }
+  if (c >= 0xd800 && c < 0xe000) return false;   // a half alone
   if ((c >= 0xe00 && c <= 0x109f) || (c >= 0x1780 && c <= 0x17ff)) return false;   // Thai, Lao, Tibetan, Burmese; Khmer
   if (c >= 0x2e80 && c <= 0xa4cf) return c >= 0x3130 && c <= 0x318f;   // Chinese, Japanese, Yi; the Korean letters among them
   if ((c >= 0xf900 && c <= 0xfaff) || (c >= 0xff66 && c <= 0xff9f) || c >= 0x20000) return false;
