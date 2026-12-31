@@ -15,6 +15,7 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 - Go to a line (Cmd+L, or `name:120` in go to file).
 - Go to a file by typing part of its name (Cmd+P); search every file of the project (Shift+Cmd+F); both leave out what `.gitignore` names.
 - Back and forward through the files that were shown (Cmd+[ and Cmd+]).
+- Go to what the file declares (Cmd+R): its functions and types, a Markdown file's headings, the keys and sections of a configuration file. The list stands beside the code, which moves to what is chosen.
 - The open file and the tree follow changes on disk.
 - Image files are shown as pictures (fit to the pane, zoomable).
 - Markdown files can be read as pages (Shift+Cmd+V, or the button in the bar): find, go to line and the place in the file carry over; links open files of the project; text can be selected and copied as it reads; pictures of the project are shown.
