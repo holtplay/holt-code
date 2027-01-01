@@ -321,6 +321,8 @@ export class App {
   /** What the files of the project declare, as far as they have been read: `namedFiles` of the index's files. */
   private named: Named[] = [];
   private namedFiles = 0;
+  /** The name the project is being read to go to, for as long as that reading lasts; '' when it is read for the list. */
+  private namedFor = '';
   /** How many of them the list was last made from. */
   private namedRanked = 0;
 
@@ -1807,12 +1809,20 @@ export class App {
     this.named = [];
     this.defining = null;
     this.namedFiles = 0;
+    this.namedFor = '';
     this.requery();
   }
 
   /** The query changed: start the list over. */
   private requery(): void {
     this.defining = null;
+    if (this.namedFor) {
+      // Read to go to one name, the project was not read as the list wants it: it is read again.
+      this.namedFor = '';
+      this.named = [];
+      this.given = [];
+      this.namedFiles = 0;
+    }
     this.hits = [];
     this.hitPick = 0;
     this.hitScroll = 0;
@@ -2036,7 +2046,7 @@ export class App {
     }
     if (this.palette === 'names') {
       while (this.naming() && this.namedFiles < index.files.length && Date.now() < deadline) {
-        declared(index.root, index.files[this.namedFiles], this.namedFiles, this.named, this.defining ? this.query : '', this.given);
+        declared(index.root, index.files[this.namedFiles], this.namedFiles, this.named, this.namedFor, this.given);   // one reading is of one kind, whatever is pressed meanwhile
         this.namedFiles++;
       }
       // The list fills in while the project is being read, a few times a second and once at the end.
@@ -2101,6 +2111,7 @@ export class App {
     this.openPalette('names', name);
     if (this.palette !== 'names') return;
     this.defining = { path: doc.path, line, member, self: (how & 1) !== 0, hash: (how & 2) !== 0 };
+    this.namedFor = this.query;
     this.given = [];
     // A small project is read before the next frame is drawn: the list then never shows for a name declared once.
     const until = Date.now() + 60;
