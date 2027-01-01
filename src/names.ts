@@ -562,19 +562,20 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
 
 /** True when the quotes before `at` are closed, each kind: what stands there is not in a string. */
 function even(line: string, at: number): boolean {
-  let one = 0, two = 0;
+  let one = 0, two = 0, back = 0;
   for (let i = 0; i < at; i++) {
     const c = line.charCodeAt(i);
     if (c === 34) two++;
     else if (c === 39) one++;
+    else if (c === 96) back++;
   }
-  return (one & 1) === 0 && (two & 1) === 0;
+  return (one & 1) === 0 && (two & 1) === 0 && (back & 1) === 0;
 }
 
 /** True when a line ends inside a comment it opens: unless the sign stands in a string or after //. */
 function remarks(line: string): boolean {
   const open = line.lastIndexOf('/*');
-  if (open < 0 || line.indexOf('*/', open) >= 0 || !even(line, open)) return false;
+  if (open < 0 || line.indexOf('*/', open) >= 0 || !even(line, open) || line.trimStart().charCodeAt(0) === 35) return false;   // # dir/*
   const slashes = line.indexOf('//');
   return !(slashes >= 0 && slashes < open && even(line, slashes));
 }
@@ -609,7 +610,11 @@ interface Listing {
   /** The lists this one stands in (Swift: an enum inside an enum), as depth, fresh, run, over, kind each. */
   outer: number[];
 }
+/** How many lines a head may run over while a bracket of it is open (Kotlin: a value a line), and while none is. */
 const HEAD_LINES = 40;
+const HEAD_BARE = 3;
+/** Words that may follow the name in a head; what comes after them is not looked at. */
+const HEAD_WORDS = new Set(['implements', 'where', 'extends', 'permits']);
 
 /** The list is left: the reading is outside again, or back in the list this one stood in. */
 function leave(st: Listing): void {
@@ -627,7 +632,7 @@ function listed(code: string, L: string, st: Listing, name: string): number {
   const cased = L === 'Swift' || L === 'PHP', c = L === 'C / C++', strict = c || L === 'C#';
   const n = code.length;
   let found = 0, i = 0, last = 0;
-  if (st.on === 1 && ++st.lines > HEAD_LINES) leave(st);
+  if (st.on === 1 && ++st.lines > (st.depth > 0 ? HEAD_LINES : HEAD_BARE)) leave(st);
   while (i < n) {
     const ch = code.charCodeAt(i);
     if (ch <= 32) { i++; continue; }
@@ -657,9 +662,10 @@ function listed(code: string, L: string, st: Listing, name: string): number {
           }
         }
       } else if (st.on === 1) {
-        if (strict && !st.colon && st.depth === 0) leave(st);   // enum Color next(void), enum Color c
+        // enum Color next(void), enum Color c; and in writing: an enum value is one of
+        if (!st.colon && st.depth === 0) { if (!strict && HEAD_WORDS.has(code.slice(i, j))) st.colon = true; else leave(st); }
       } else if (st.on === 2 && st.depth === 0 && !st.over && prev !== 64 && prev !== 35 && prev !== 46 && prev !== 58) {   // not @Note, @a.Note, @field:Note
-        if (j - i === 4 && code.startsWith('case', i)) { if (cased) st.run = st.fresh = true; }   // Scala writes case too
+        if (j - i === 4 && code.startsWith('case', i)) { st.fresh = true; st.run = cased; }   // Scala writes case too
         else if (cased && j - i === 8 && code.startsWith('indirect', i)) { /* indirect case */ }
         else if (st.fresh) {
           if (j - i === name.length && code.startsWith(name, i)) found = st.kind + 1;
@@ -670,15 +676,20 @@ function listed(code: string, L: string, st: Listing, name: string): number {
       continue;
     }
     if (st.on === 1) {
+      let left = false;
       if (ch === 123) {
         if (st.depth === 0) { st.on = 2; st.fresh = !cased; st.run = false; st.over = false; }
-        else leave(st);
-      } else if (ch === 40) { if (strict) leave(st); else st.depth++; }
+        else left = true;
+      } else if (ch === 40) { if (strict) left = true; else st.depth++; }
       else if (ch === 91 || ch === 60) st.depth++;
       else if (ch === 62 && last === 45) { /* -> */ }
-      else if (ch === 41 || ch === 93 || ch === 62) { if (st.depth > 0) st.depth--; else leave(st); }
-      else if ((ch === 59 || ch === 61) && st.depth === 0) leave(st);   // enum Color c; enum Color c = Red
+      else if (ch === 41 || ch === 93 || ch === 62) { if (st.depth > 0) st.depth--; else left = true; }
+      else if ((ch === 59 || ch === 61) && st.depth === 0) left = true;   // enum Color c; enum Color c = Red
       else if (ch === 58) st.colon = true;
+      if (left) {
+        leave(st);
+        if (st.on === 2) continue;   // given up inside another list (sizeof(enum other)): the sign is that list's to read
+      }
     } else if (st.on === 2) {
       if (ch === 40 || ch === 91 || ch === 123) st.depth++;
       else if (ch === 41 || ch === 93) { if (st.depth > 0) st.depth--; }
@@ -718,7 +729,14 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     if (byValue && valued && (HEADER.test(raw) || /^\s*[\w.:-]+\s*\(\)\s*\{/.test(raw))) valued = false;   // another function starts
     if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
     if (lists && remark) {   // inside a comment of several lines that began in a list: no name is read there
-      if (raw.indexOf('*/') >= 0) remark = false;
+      const shut = raw.indexOf('*/');
+      if (shut >= 0) {   // */ C,
+        remark = false;
+        const rest = ' '.repeat(shut + 2) + raw.slice(shut + 2);
+        const kind = listed(blank(rest, lang), L, list, name);
+        if (remarks(rest) && list.on !== 0) remark = true;
+        if (kind > 0) { out.push(i, kind - 1); continue; }
+      }
     } else if (lists && (list.on !== 0 || (raw.indexOf('enum') >= 0 && !remarked(lines, i)))) {
       const goes = remarks(raw);
       const s = raw.trimStart(), c0 = s.charCodeAt(0);
