@@ -12,6 +12,8 @@ export interface Sym {
   depth: number;
   /** Index of the one it is directly inside; -1 for none. */
   parent: number;
+  /** An arrow given to a name with a dot in it (exports.name = () => …), not a declaration written out. */
+  arrow?: boolean;
 }
 
 /** A type has members, a group (a namespace) has declarations, a function has neither worth listing. */
@@ -117,6 +119,7 @@ interface Found {
   col: number;
   name: string;
   kind: number;
+  arrow?: boolean;
 }
 
 interface Open {
@@ -282,20 +285,25 @@ function assigned(s: string, at: number, lang: Language, bare: boolean): Found |
     rest = rest.slice(5).trim();
     if (startsWord(rest, 'function')) return { col: at, name, kind: CALL };
   }
-  if (bare || name.includes('.')) return null;   // without `const`, only `a.b = function` is a declaration
+  // Without `const`, only `a.b = …` is a declaration, and with an arrow only at the margin: further in it is as often
+  // a stand-in put in place for a while. What such an arrow holds stays listed, under it: it may be the whole file.
+  const path = name.includes('.');
+  if (bare && !path || path && at > 0) return null;
+  const found: Found = path ? { col: at, name, kind: GROUP, arrow: true } : { col: at, name, kind: CALL };
   if (rest.charCodeAt(0) === 60) rest = rest.slice(groupEnd(rest, 0)).trim();
   if (rest.charCodeAt(0) === 40) {
     const close = groupEnd(rest, 0);
     if (close >= rest.length && rest.charCodeAt(rest.length - 1) !== 41) {
+      if (path) return null;   // `a.b = (` may as well begin a sum: only an arrow on the line says it is a function
       // The list of what it takes runs on; a function inside the bracket is called on the spot instead: (() => {
       const inside = rest.slice(1).trim();
-      return inside.charCodeAt(0) === 40 || inside.startsWith('function') || inside.startsWith('async') ? null : { col: at, name, kind: CALL };
+      return inside.charCodeAt(0) === 40 || inside.startsWith('function') || inside.startsWith('async') ? null : found;
     }
     const k = skipSpace(rest, close);
     const ok = rest.charCodeAt(k) === 58 ? rest.indexOf('=>', k) >= 0 : rest.startsWith('=>', k);
-    return ok ? { col: at, name, kind: CALL } : null;
+    return ok ? found : null;
   }
-  if (isStart(rest.charCodeAt(0)) && rest.startsWith('=>', skipSpace(rest, wordEnd(rest, 0)))) return { col: at, name, kind: CALL };
+  if (isStart(rest.charCodeAt(0)) && rest.startsWith('=>', skipSpace(rest, wordEnd(rest, 0)))) return found;
   return null;
 }
 
@@ -583,7 +591,11 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     const last = out.length - 1;
     // The same name again right after: one function written out for each kind of thing it takes.
     const again = f.kind === CALL && last >= 0 && last === lastCall && out[last].name === f.name && out[last].parent === parent;
-    if (!again) out.push({ line: i, col: f.col, name: f.name, depth: open.length, parent });
+    if (!again) {
+      const sym: Sym = { line: i, col: f.col, name: f.name, depth: open.length, parent };
+      if (f.arrow) sym.arrow = true;
+      out.push(sym);
+    }
     if (f.kind === CALL) lastCall = out.length - 1;
     open.push({ indent, kind: f.kind, name: f.name, inner: -1, index: out.length - 1, line: i });
   }
