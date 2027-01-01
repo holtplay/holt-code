@@ -17,7 +17,7 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 - Back and forward through the files that were shown (Cmd+[ and Cmd+]).
 - Go to what the file declares (Cmd+R): its functions and types, a Markdown file's headings, the keys and sections of a configuration file. The list stands beside the code, which moves to what is chosen.
 - Go to what any file of the project declares (Cmd+T): type part of a name, and the functions and types of the code that fit are listed with their file and line.
-- Go to where a name is declared: hold Command and press the name in the code (or Cmd+D on the name selected). Declared in one place, that place is shown; in several, they are listed.
+- Go to where a name is declared: hold Command and press the name in the code (or Cmd+D on the name selected). Declared in one place, that place is shown; in several, they are listed. A constant, a variable, a member of a class or what a function takes is found too, by how its line is written: in the file shown, the nearest one above.
 - A press on a bracket marks it and the one that goes with it; two presses select all that the pair holds.
 - The open file and the tree follow changes on disk.
 - Image files are shown as pictures (fit to the pane, zoomable).

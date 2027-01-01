@@ -292,9 +292,11 @@ export class App {
    */
   private palette: null | 'files' | 'search' | 'line' | 'symbols' | 'names' = null;
   /** Where a name was asked after, while the project is read for the place that declares it. */
-  private defining: { path: string; line: number } | null = null;
+  private defining: { path: string; line: number; member: boolean } | null = null;
   /** The press that asked: what follows it as the second of two presses is no press of its own. */
   private definePress = 0;
+  /** Where the files read so far give the name asked after a value, as a constant or a variable. */
+  private given: Named[] = [];
   /** What the file shown declares, listed when the panel for it opened. */
   private syms: Sym[] = [];
   private query = '';
@@ -2020,7 +2022,7 @@ export class App {
     }
     if (this.palette === 'names') {
       while (this.naming() && this.namedFiles < index.files.length && Date.now() < deadline) {
-        declared(index.root, index.files[this.namedFiles], this.namedFiles, this.named);
+        declared(index.root, index.files[this.namedFiles], this.namedFiles, this.named, this.defining ? this.query : '', this.given);
         this.namedFiles++;
       }
       // The list fills in while the project is being read, a few times a second and once at the end.
@@ -2049,17 +2051,28 @@ export class App {
     return text.slice(a, b);
   }
 
+  /** True when the name a character is part of is reached through something else: a.name, a->name, a::name. */
+  private afterDot(line: number, col: number): boolean {
+    const text = this.doc ? this.doc.lines[line] : undefined;
+    if (text === undefined || col < 0 || col >= text.length) return false;
+    let a = col;
+    while (a > 0 && isWordCode(text.charCodeAt(a - 1))) a--;
+    const c = a > 0 ? text.charCodeAt(a - 1) : 0;
+    return c === 46 || (c === 62 && text.charCodeAt(a - 2) === 45) || (c === 58 && text.charCodeAt(a - 2) === 58);
+  }
+
   /**
    * Go to where the project declares a name that stands on `line` of the file shown. The project is read as for the
    * list of its names, and the list is what is left open when the name is declared in several places or in none.
    */
-  private define(name: string, line: number): void {
+  private define(name: string, line: number, member = false): void {
     const doc = this.doc;
     if (!name || !doc || !this.tree.root) return;
     if (this.palette) this.closePalette();
     this.openPalette('names', name);
     if (this.palette !== 'names') return;
-    this.defining = { path: doc.path, line };
+    this.defining = { path: doc.path, line, member };
+    this.given = [];
     // A small project is read before the next frame is drawn: the list then never shows for a name declared once.
     const until = Date.now() + 60;
     while (this.defining && Date.now() < until) this.work();
@@ -2083,6 +2096,31 @@ export class App {
         if (s.line === from.line && root.path + '/' + index.files[s.file] === from.path) here = true;
         else { one = s; count++; }
       }
+    }
+    if (count === 0 && !here) {
+      // No function or type of that name: a constant or a variable, then. In the file it was asked in, the nearest
+      // one above is the one meant (failing one above, the first below); else the one place of the project that has
+      // it, or the list of those that do.
+      // Reached through a dot it is a member of a class, when any is; alone, it is not one, when any is not.
+      const all = this.given, others: Named[] = [];
+      const kind = all.filter((s) => !!s.member === from.member);
+      const given = kind.length > 0 ? kind : all;
+      this.given = [];
+      let near: Named | null = null;
+      for (let i = 0; i < given.length; i++) {
+        const s = given[i];
+        if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
+        else if (s.line === from.line) here = true;
+        else if (!near || (s.line < from.line ? near.line > from.line || s.line > near.line : near.line > from.line && s.line < near.line)) near = s;
+      }
+      if (here) this.closePalette();   // it was asked where it is declared
+      else if (near) this.goTo(index.files[near.file], near.line);
+      else if (others.length === 1) this.goTo(index.files[others[0].file], others[0].line);
+      else if (others.length > 1) {
+        for (let i = 0; i < others.length; i++) this.named.push(others[i]);
+        this.rankNames();
+      }
+      return;
     }
     if (count === 1 && one) this.goTo(index.files[one.file], one.line);
     else if (count === 0 && here) this.closePalette();   // it was asked of the one place that declares it
@@ -3189,7 +3227,7 @@ export class App {
       const on = this.posAt(x, y, true).col;   // the character under the pointer, which is what a press is on
       this.dropPair();
       if (button === 0 && clicks === 1 && !second && (mods & MOD_CMD) !== 0 && on >= 0 && this.nameAt(p.line, on)) {
-        this.define(this.nameAt(p.line, on), p.line);
+        this.define(this.nameAt(p.line, on), p.line, this.afterDot(p.line, on));
         this.definePress = Date.now();
         return;
       }
@@ -3427,7 +3465,7 @@ export class App {
       if (!doc || !doc.isText || this.previewing || !at) return;
       const sel = this.selection();
       const name = sel ? this.wordSelected(sel) : this.nameAt(at.line, at.col) || this.nameAt(at.line, at.col - 1);
-      this.define(name, sel ? sel[0].line : at.line);
+      this.define(name, sel ? sel[0].line : at.line, this.afterDot(sel ? sel[0].line : at.line, sel ? sel[0].col : this.nameAt(at.line, at.col) ? at.col : at.col - 1));
       return;
     }
     if ((id === CMD_FIND_CASE || id === CMD_FIND_WORD) && this.palette === 'search') {
