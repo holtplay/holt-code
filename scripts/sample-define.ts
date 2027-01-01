@@ -18,3 +18,10 @@ export function total(
     return sum + each.add(extra);
   }, 0);
 }
+
+enum Mode {
+  Idle,
+  Busy,
+}
+
+export const start = Mode.Busy;

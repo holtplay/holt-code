@@ -49,6 +49,7 @@ shot define-value "$ROOT/scripts/sample-define.ts" --do cmdclick=1169,441 --do w
 shot define-member "$ROOT/scripts/sample-define.ts" --do cmdclick=1060,441 --do wait=80
 shot define-arrow "$ROOT/scripts/sample-define.ts" --do cmdclick=871,841 --do wait=80
 shot define-wrapped "$ROOT/scripts/sample-define.ts" --do cmdclick=1103,841 --do wait=80
+shot define-enum "$ROOT/scripts/sample-define.ts" --do cmdclick=1089,1201 --do wait=80
 shot symbols "$ROOT/src/app.ts" --do wheel=0,9000 --do command=27
 shot symbols-typed "$ROOT/src/app.ts" --do command=27 --do type=draw --do key=ArrowDown
 shot light-symbols "$ROOT/src/files.ts" --do look=light --do command=27 --do key=ArrowDown --do key=ArrowDown
