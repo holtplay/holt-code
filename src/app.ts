@@ -1635,8 +1635,8 @@ export class App {
     const right = r.x + r.w - this.px(12);
     L.icon(ICON_FOLDER, r.x + this.px(10), r.y + Math.round((r.h - this.atlas.iconSize) / 2), C.folderIcon);
     const slash = path.lastIndexOf('/');
-    const end = L.text(FONT_UI, path.slice(slash + 1) || path, r.x + this.px(36), ty, C.bright, 1, right);
-    if (slash > 0) L.text(FONT_UI, this.shortPath(path.slice(0, slash)), end + this.px(10), ty, C.faint, 1, right);
+    const end = L.text(FONT_UI, path.slice(slash + 1) || path, r.x + this.px(36), ty, C.bright, 1, right, true);
+    if (slash > 0) L.text(FONT_UI, this.shortPath(path.slice(0, slash)), end + this.px(10), ty, C.faint, 1, right, true);
   }
 
   /** The welcome screen: the button, and under it the folders that were open before. */
@@ -2320,8 +2320,8 @@ export class App {
         if (this.hitScroll + i === this.hitPick) L.rect(x, y + 1, w, b.rowH - 2, C.accent, 0.22, this.px(6));
         const uy = this.uiTop(y, b.rowH, font);
         // In the file's order what is inside something stands further in; picked out by name, what it is inside follows it.
-        const nameEnd = L.text(font, hit.path, x + this.px(10) + (listed ? Math.min(hit.at, 6) * this.px(14) : 0), uy, C.bright, 1, right);
-        if (!listed && hit.text) L.text(font, hit.text, nameEnd + this.px(10), uy, C.faint, 1, right);
+        const nameEnd = L.text(font, hit.path, x + this.px(10) + (listed ? Math.min(hit.at, 6) * this.px(14) : 0), uy, C.bright, 1, right, true);
+        if (!listed && hit.text) L.text(font, hit.text, nameEnd + this.px(10), uy, C.faint, 1, right, true);
       }
       this.drawHitBar(b);
       return;
@@ -2372,12 +2372,12 @@ export class App {
         const look = iconFor(base, false, false);
         const cy = this.uiTop(y, b.rowH, FONT_CODE);
         L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
-        const nameEnd = L.text(FONT_CODE, hit.path, x + this.px(36), cy, C.bright, 1, whereX - this.px(16));
-        if (hit.text) L.text(FONT_CODE, hit.text, nameEnd + this.px(12), cy, C.faint, 1, whereX - this.px(16));
+        const nameEnd = L.text(FONT_CODE, hit.path, x + this.px(36), cy, C.bright, 1, whereX - this.px(16), true);
+        if (hit.text) L.text(FONT_CODE, hit.text, nameEnd + this.px(12), cy, C.faint, 1, whereX - this.px(16), true);
         const uy = this.uiTop(y, b.rowH, FONT_UI);
         // The line follows where the name ended. A name too long is cut where the line still has its place.
         if (fits || right - lineW >= whereX) {
-          L.text(FONT_UI, base, whereX, uy, C.dim, 1, fits ? right : right - lineW);
+          L.text(FONT_UI, base, whereX, uy, C.dim, 1, fits ? right : right - lineW, true);
           L.text(FONT_UI, lineText, L.ended, uy, C.dim, 1, right);
         }
         continue;
@@ -2388,11 +2388,11 @@ export class App {
       const uy = this.uiTop(y, b.rowH, FONT_UI);
       L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
       if (hit.line < 0) {
-        const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.bright, 1, right);
-        if (slash > 0) L.text(FONT_UI, hit.path.slice(0, slash), nameEnd + this.px(10), uy, C.faint, 1, right);
+        const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.bright, 1, right, true);
+        if (slash > 0) L.text(FONT_UI, hit.path.slice(0, slash), nameEnd + this.px(10), uy, C.faint, 1, right, true);
       } else {
         const textX = x + this.px(220);
-        L.text(FONT_UI, name, x + this.px(36), uy, C.text, 1, textX - this.px(60));
+        L.text(FONT_UI, name, x + this.px(36), uy, C.text, 1, textX - this.px(60), true);
         L.text(FONT_UI, `:${hit.line + 1}`, L.ended, uy, C.faint, 1, textX - this.px(8));
         const cy = this.uiTop(y, b.rowH, FONT_CODE);
         const mx = textX + L.measure(FONT_CODE, hit.text.slice(0, hit.at));
@@ -2499,7 +2499,7 @@ export class App {
       const look = iconFor(n.name, n.dir, n.open);
       L.icon(look.icon, x + this.px(15), y + Math.round((this.rowH - this.atlas.iconSize) / 2), n.dir ? C.folderIcon : tone(look.color));
       const color = selected ? C.bright : n.dir ? C.folder : n.name.startsWith('.') ? C.dim : C.text;
-      L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, W);
+      L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, W - this.px(10), true);
     }
 
     // Header over the rows.
@@ -2507,7 +2507,7 @@ export class App {
     const hb = this.headBox();
     const lit = this.hoverHead || this.switcher;
     if (lit) L.rect(hb.x, hb.y, hb.w, hb.h, C.hover, this.switcher ? 0.14 : 0.08, this.px(6));
-    L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), lit ? C.text : C.sideHeader, 1, W - padX - this.px(24));
+    L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), lit ? C.text : C.sideHeader, 1, W - padX - this.px(24), true);
     L.icon(ICON_CHEVRON, Math.min(L.ended + this.px(2), W - padX - this.px(16)), Math.round((this.headH - this.atlas.iconSize) / 2), lit ? C.text : C.faint);
     L.rect(0, this.headH - 1, W, 1, C.line, this.treeScroll > 0 ? 1 : 0);
 
@@ -2669,7 +2669,7 @@ export class App {
     // A tab that is not kept has its name set back, as it is about to be replaced.
     const color = on ? (t.kept ? C.bright : C.hover) : t.kept ? C.dim : C.faint;
     const tx = ix + icon + this.px(8);
-    if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, closing ? c.x - this.px(4) : right - this.px(8));   // a name that fits its tab ends just short of the mark that closes it
+    if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, closing ? c.x - this.px(4) : right - this.px(8), true);   // a name that fits its tab ends just short of the mark that closes it
     if (closing && c.x >= x0) {
       if (hot && this.hoverClose) B.rect(c.x, c.y, c.w, c.h, C.hover, 0.16, this.px(5));
       B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
@@ -3051,7 +3051,7 @@ export class App {
     let x = x0 + this.px(16);
     for (let i = 0; i < parts.length; i++) {
       const lastPart = i === parts.length - 1;
-      x = B.text(FONT_UI, parts[i], x, ty, lastPart ? C.bright : C.dim, 1, limit);
+      x = B.text(FONT_UI, parts[i], x, ty, lastPart ? C.bright : C.dim, 1, limit, true);
       if (!lastPart) x = B.text(FONT_UI, '  ›  ', x, ty, C.faint, 1, limit);
     }
 
