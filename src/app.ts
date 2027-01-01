@@ -285,6 +285,8 @@ export class App {
   private palette: null | 'files' | 'search' | 'line' | 'symbols' | 'names' = null;
   /** Where a name was asked after, while the project is read for the place that declares it. */
   private defining: { path: string; line: number } | null = null;
+  /** The press that asked: what follows it as the second of two presses is no press of its own. */
+  private definePress = false;
   /** What the file shown declares, listed when the panel for it opened. */
   private syms: Sym[] = [];
   private query = '';
@@ -493,6 +495,7 @@ export class App {
     if (this.palette || this.switcher) this.hoverFind = 0;   // the pointer was over the panel that goes, not over the bar
     this.palette = null;
     this.named = [];
+    this.defining = null;
     this.pick = -1;
     this.hoverHead = false;
     if (isDirectory(clean)) {
@@ -954,7 +957,8 @@ export class App {
     this.historyAt += dir;
     to.soft = false;
     const top = to.top;
-    const tabbed = this.tabs.some((t) => t.doc.path === to.path);
+    // The file shown already, at another place of it: its tab is where it is now, not where it was left.
+    const tabbed = this.tabs.some((t) => t.doc.path === to.path) && !(now && this.doc && now.path === to.path && this.doc.path === to.path);
     this.openFile(to.path, 2);
     if (!tabbed) {
       // A file with a tab comes back as its tab was left; one without, where the history last saw it.
@@ -1693,6 +1697,7 @@ export class App {
     if (this.inPlace()) this.lineBack();
     this.palette = null;
     this.named = [];
+    this.defining = null;
     this.hoverFind = 0;
     this.recents = this.host.recent();
     this.switcher = true;
@@ -1752,6 +1757,7 @@ export class App {
     if (!root) return;
     this.hoverFind = 0;   // a panel takes the pointer, which has not moved over this one yet
     this.named = [];
+    this.defining = null;
     if (mode === 'line' || mode === 'symbols') {
       const doc = this.doc;
       if (!doc || !doc.isText) return;
@@ -1775,6 +1781,7 @@ export class App {
     this.palette = mode;
     this.index = new ProjectFiles(root.path);   // listed again every time: files come and go
     this.named = [];
+    this.defining = null;
     this.namedFiles = 0;
     this.requery();
   }
@@ -2021,8 +2028,14 @@ export class App {
     let a = col, b = col + 1;
     while (a > 0 && isWordCode(text.charCodeAt(a - 1))) a--;
     while (b < text.length && isWordCode(text.charCodeAt(b))) b++;
+    if (b - a > 200) return '';
+    // What the language's own words, a number, a string or a comment hold is no name of the code.
+    const tokens = this.doc!.tokensOf(line);
+    let t = 0;
+    while (t + 2 < tokens.length && tokens[t] <= col) t += 2;
+    const kind = tokens.length > 1 ? tokens[t + 1] : -1;
     const first = text.charCodeAt(a);
-    if (b - a > 200 || (first >= 48 && first <= 57)) return '';   // a number is no name
+    if (kind === T_KEYWORD || kind === T_NUMBER || kind === T_STRING || kind === T_COMMENT || (first >= 48 && first <= 57)) return '';
     return text.slice(a, b);
   }
 
@@ -2047,10 +2060,22 @@ export class App {
     const from = this.defining, index = this.index, root = this.tree.root;
     this.defining = null;
     if (!from || !index || !root) return;
+    // Read only in part, the project may declare the name again where it was not read: the list says what was found.
+    if (this.namedFiles < index.files.length) return;
+    const q = this.query;
     let one: Named | null = null, count = 0, here = false;
     for (let i = 0; i < this.named.length; i++) {
       const s = this.named[i];
-      if (s.name !== this.query) continue;
+      // A name may be listed with what it belongs to before it (Recv.Name, Foo::bar) or a mark after it (empty?).
+      if (s.name !== q) {
+        const at = s.name.lastIndexOf(q);
+        if (at < 0) continue;
+        const end = at + q.length;
+        if ((at > 0 && isWordCode(s.name.charCodeAt(at - 1))) || (end < s.name.length && isWordCode(s.name.charCodeAt(end)))) continue;
+        let after = end;
+        while (after < s.name.length && !isWordCode(s.name.charCodeAt(after))) after++;
+        if (after < s.name.length) continue;   // it is not the last word of the name
+      }
       if (s.line === from.line && root.path + '/' + index.files[s.file] === from.path) here = true;
       else { one = s; count++; }
     }
@@ -2063,7 +2088,16 @@ export class App {
     const root = this.tree.root;
     if (!root) return;
     this.closePalette();
-    this.openPath(root.path + '/' + file);
+    const path = root.path + '/' + file;
+    const now = this.history[this.historyAt];
+    if (this.doc && this.doc.path === path && now && now.path === path) {
+      // Another place of the file shown: the place left is one to come back to.
+      now.top = this.top();
+      this.history.length = this.historyAt + 1;
+      this.history.push({ path, top: 0, soft: false });
+      if (this.history.length > 100) this.history.shift();
+      this.historyAt = this.history.length - 1;
+    } else this.openPath(path);
     if (this.doc && this.doc.isText) this.showLine(line + 1);
     this.focus = 'code';
   }
@@ -2931,6 +2965,10 @@ export class App {
 
   pointer(kind: number, x: number, y: number, button: number, clicks: number, mods: number): void {
     this.layout();
+    if (kind === POINTER_DOWN) {
+      if (clicks >= 2 && this.definePress) return;   // the second of two presses, of which the first went to a name
+      this.definePress = false;
+    }
     if (kind === POINTER_LEAVE && this.drag === 'tab') return;   // a tab in hand stays where the pointer was last
     this.mx = x;
     this.my = y;
@@ -3140,6 +3178,7 @@ export class App {
       this.dropPair();
       if (button === 0 && clicks === 1 && !second && (mods & MOD_CMD) !== 0 && on >= 0 && this.nameAt(p.line, on)) {
         this.define(this.nameAt(p.line, on), p.line);
+        this.definePress = true;
         return;
       }
       if (clicks >= 3) {
@@ -3211,6 +3250,7 @@ export class App {
     else if (name === 'Escape') this.closePalette();
     else if (name === 'Enter') this.take(this.hitPick);
     else if (name === 'ArrowDown' || name === 'ArrowUp') {
+      this.defining = null;   // the list is in use: it stays
       this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + (name === 'ArrowDown' ? 1 : -1)));
       this.keepHitInView();
       if (this.palette === 'symbols' && this.hits[this.hitPick]) this.showLine(this.hits[this.hitPick].line + 1);
