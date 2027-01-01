@@ -289,7 +289,14 @@ export class Layer {
     this.glyph(FONT_ICON, kind, x, y, color, alpha);
   }
 
-  /** A run of text; stops drawing past maxX (the pen keeps moving). Returns the pen's final x. */
+  /** Where the last run of text really ended: after its last glyph drawn. */
+  ended = 0;
+
+  /**
+   * A run of text. Nothing is drawn past maxX: a glyph that would end beyond it is left out, with all after it.
+   * Returns the pen's final x; cut text returns no less than maxX, so that what is drawn after it with the same
+   * limit draws nothing (`ended` is where the glyphs stopped).
+   */
   text(font: number, s: string, x: number, y: number, color: number, alpha = 1, maxX = Infinity): number {
     let pen = x;
     for (let i = 0; i < s.length; i++) {
@@ -299,9 +306,13 @@ export class Layer {
         i++;
       }
       if (cp < 32) continue;
-      if (pen > maxX) break;
+      if (pen + this.atlas.get(font, cp).advance > maxX) {
+        this.ended = pen;
+        return Math.max(pen, maxX);
+      }
       pen += this.glyph(font, cp, pen, y, color, alpha);
     }
+    this.ended = pen;
     return pen;
   }
 
