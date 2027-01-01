@@ -74,6 +74,7 @@ export const CMD_GO_TO_SYMBOL = 27;
 export const CMD_FIND_CASE = 28;
 export const CMD_FIND_WORD = 29;
 export const CMD_GO_TO_NAME = 30;
+export const CMD_GO_TO_DEFINITION = 31;
 
 // The faces of a Markdown page (markdown.ts F_*), as fonts of the atlas: body, bold, italic, code, three sizes of heading.
 const FONT_MD = 5, FONT_MD_BOLD = 6, FONT_MD_ITALIC = 7, FONT_MD_H1 = 8, FONT_MD_H2 = 9, FONT_MD_H3 = 10;
@@ -209,6 +210,14 @@ interface PictureFile { stamp: string; w: number; h: number; picture: Picture | 
 
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
 
+/** True when a listed name is `q` after what it belongs to: Recv.q, Foo::q, Type#q. */
+function belongs(name: string, q: string): boolean {
+  const at = name.length - q.length;
+  if (at < 1 || !name.endsWith(q)) return false;
+  const c = name.charCodeAt(at - 1);
+  return c === 46 || c === 58 || c === 35;
+}
+
 export class App {
   private readonly scene: Scene;
   private readonly atlas: GlyphAtlas;
@@ -282,6 +291,10 @@ export class App {
    * to something the file declares ('symbols') or to something any file of the project declares ('names').
    */
   private palette: null | 'files' | 'search' | 'line' | 'symbols' | 'names' = null;
+  /** Where a name was asked after, while the project is read for the place that declares it. */
+  private defining: { path: string; line: number } | null = null;
+  /** The press that asked: what follows it as the second of two presses is no press of its own. */
+  private definePress = 0;
   /** What the file shown declares, listed when the panel for it opened. */
   private syms: Sym[] = [];
   private query = '';
@@ -490,6 +503,7 @@ export class App {
     if (this.palette || this.switcher) this.hoverFind = 0;   // the pointer was over the panel that goes, not over the bar
     this.palette = null;
     this.named = [];
+    this.defining = null;
     this.pick = -1;
     this.hoverHead = false;
     if (isDirectory(clean)) {
@@ -951,7 +965,8 @@ export class App {
     this.historyAt += dir;
     to.soft = false;
     const top = to.top;
-    const tabbed = this.tabs.some((t) => t.doc.path === to.path);
+    // The file shown already, at another place of it: its tab is where it is now, not where it was left.
+    const tabbed = this.tabs.some((t) => t.doc.path === to.path) && !(now && this.doc && now.path === to.path && this.doc.path === to.path);
     this.openFile(to.path, 2);
     if (!tabbed) {
       // A file with a tab comes back as its tab was left; one without, where the history last saw it.
@@ -1690,6 +1705,7 @@ export class App {
     if (this.inPlace()) this.lineBack();
     this.palette = null;
     this.named = [];
+    this.defining = null;
     this.hoverFind = 0;
     this.recents = this.host.recent();
     this.switcher = true;
@@ -1723,6 +1739,7 @@ export class App {
     if (this.inPlace() && !keep) this.lineBack();
     this.palette = null;
     this.named = [];
+    this.defining = null;
     this.rehover();
   }
 
@@ -1743,11 +1760,12 @@ export class App {
     return this.palette === 'line' || this.palette === 'symbols';
   }
 
-  private openPalette(mode: 'files' | 'search' | 'line' | 'symbols' | 'names'): void {
+  private openPalette(mode: 'files' | 'search' | 'line' | 'symbols' | 'names', ask = ''): void {
     const root = this.tree.root;
     if (!root) return;
     this.hoverFind = 0;   // a panel takes the pointer, which has not moved over this one yet
     this.named = [];
+    this.defining = null;
     if (mode === 'line' || mode === 'symbols') {
       const doc = this.doc;
       if (!doc || !doc.isText) return;
@@ -1765,18 +1783,20 @@ export class App {
       return;
     }
     this.closeSwitcher();
-    const picked = mode === 'search' || mode === 'names' ? this.selectedText() : '';
+    const picked = ask || (mode === 'search' || mode === 'names' ? this.selectedText() : '');
     if (picked && !picked.includes('\n')) this.query = picked;
     else if (!this.palette || this.inPlace()) this.query = '';   // changing between these keeps what was typed
     this.palette = mode;
     this.index = new ProjectFiles(root.path);   // listed again every time: files come and go
     this.named = [];
+    this.defining = null;
     this.namedFiles = 0;
     this.requery();
   }
 
   /** The query changed: start the list over. */
   private requery(): void {
+    this.defining = null;
     this.hits = [];
     this.hitPick = 0;
     this.hitScroll = 0;
@@ -1877,11 +1897,15 @@ export class App {
     this.hitPick = 0;
     // One letter fits nearly every name; one character of Chinese is a word. (Half of a character is none.)
     const c = q.charCodeAt(0);
-    if (q.length === 0 || (q.length < 2 && (c < 0x2e80 || (c >= 0xd800 && c < 0xe000)))) return;
+    if (q.length === 0) return;
+    const letter = q.length < 2 && (c < 0x2e80 || (c >= 0xd800 && c < 0xe000));   // it finds only a name that is that letter
     const scored: { at: number; score: number }[] = [];
     for (let i = 0; i < named.length; i++) {
-      const score = matchScore(named[i].lower, q);
-      if (score >= 0) scored.push({ at: i, score });
+      const s = named[i];
+      if (letter && s.lower !== q) continue;
+      const score = matchScore(s.lower, q);
+      // Of two names that differ only in their capitals, the one written as the query is comes first.
+      if (score >= 0) scored.push({ at: i, score: s.name === this.query ? score + 0.5 : score });
     }
     scored.sort((a, b) => b.score - a.score || a.at - b.at);
     const n = Math.min(HITS_MAX, scored.length);
@@ -2001,7 +2025,93 @@ export class App {
       }
       // The list fills in while the project is being read, a few times a second and once at the end.
       if (this.named.length > this.namedRanked && (!this.naming() || Date.now() - this.rankedAt > 150)) this.rankNames();
+      if (this.defining && !this.naming()) this.settle();
     }
+  }
+
+  /** The name of code a character is part of, or '' when it is part of none. */
+  private nameAt(line: number, col: number): string {
+    const text = this.doc ? this.doc.lines[line] : undefined;
+    if (text === undefined || col < 0 || col >= text.length || !isWordCode(text.charCodeAt(col))) return '';
+    let a = col, b = col + 1;
+    while (a > 0 && isWordCode(text.charCodeAt(a - 1))) a--;
+    while (b < text.length && isWordCode(text.charCodeAt(b))) b++;
+    if (b - a > 200) return '';
+    // What the language's own words, a number, a string or a comment hold is no name of the code.
+    const tokens = this.doc!.tokensOf(line);
+    let t = 0;
+    while (t + 2 < tokens.length && tokens[t] <= col) t += 2;
+    const kind = tokens.length > 1 ? tokens[t + 1] : -1;
+    const first = text.charCodeAt(a);
+    // After a dot one of the language's words is a name like any other (node.type, map.get).
+    const own = kind === T_KEYWORD && !(a > 0 && text.charCodeAt(a - 1) === 46);
+    if (own || kind === T_NUMBER || kind === T_STRING || kind === T_COMMENT || (first >= 48 && first <= 57)) return '';
+    return text.slice(a, b);
+  }
+
+  /**
+   * Go to where the project declares a name that stands on `line` of the file shown. The project is read as for the
+   * list of its names, and the list is what is left open when the name is declared in several places or in none.
+   */
+  private define(name: string, line: number): void {
+    const doc = this.doc;
+    if (!name || !doc || !this.tree.root) return;
+    if (this.palette) this.closePalette();
+    this.openPalette('names', name);
+    if (this.palette !== 'names') return;
+    this.defining = { path: doc.path, line };
+    // A small project is read before the next frame is drawn: the list then never shows for a name declared once.
+    const until = Date.now() + 60;
+    while (this.defining && Date.now() < until) this.work();
+  }
+
+  /** The project has been read: a name declared in one place is gone to. The place it was asked from does not count. */
+  private settle(): void {
+    const from = this.defining, index = this.index, root = this.tree.root;
+    this.defining = null;
+    if (!from || !index || !root) return;
+    // Read only in part, the project may declare the name again where it was not read: the list says what was found.
+    if (this.namedFiles < index.files.length) return;
+    const q = this.query;
+    // The places that declare the name as it is written; failing any, those that list it after what it belongs to
+    // (Recv.Name, Foo::bar).
+    let one: Named | null = null, count = 0, here = false;
+    for (let pass = 0; pass < 2 && count === 0 && !here; pass++) {
+      for (let i = 0; i < this.named.length; i++) {
+        const s = this.named[i];
+        if (pass === 0 ? s.name !== q : !belongs(s.name, q)) continue;
+        if (s.line === from.line && root.path + '/' + index.files[s.file] === from.path) here = true;
+        else { one = s; count++; }
+      }
+    }
+    if (count === 1 && one) this.goTo(index.files[one.file], one.line);
+    else if (count === 0 && here) this.closePalette();   // it was asked of the one place that declares it
+  }
+
+  /** Close the list and show a line (counted from 0) of a file of the project. */
+  private goTo(file: string, line: number): void {
+    const root = this.tree.root;
+    if (!root) return;
+    this.closePalette();
+    const path = root.path + '/' + file;
+    const now = this.history[this.historyAt];
+    const same = !!this.doc && this.doc.path === path && !!now && now.path === path;
+    const top = same ? this.top() : 0;
+    if (same) {
+      // The file shown has been gone into: its tab stays, as that of a file gone to does.
+      if (this.tabs[this.tabAt]) this.tabs[this.tabAt].kept = true;
+      now.soft = false;
+    } else this.openPath(path);
+    if (this.doc && this.doc.isText) this.showLine(line + 1);
+    if (same && Math.abs(this.top() - top) >= 1) {
+      // Another place of the file shown: the place left is one to come back to.
+      now.top = top;
+      this.history.length = this.historyAt + 1;
+      this.history.push({ path, top: 0, soft: false });
+      if (this.history.length > 100) this.history.shift();
+      this.historyAt = this.history.length - 1;
+    }
+    this.focus = 'code';
   }
 
   private paletteBox(): Box & { inputH: number; rowH: number; pad: number; shown: number } {
@@ -2098,6 +2208,10 @@ export class App {
       // How much of the project has been read so far.
       const part = this.index.done ? (names ? this.namedFiles : this.scanned) / Math.max(1, this.index.files.length) : 0;
       L.rect(b.x + this.px(10), b.y + b.inputH - 1, Math.round((b.w - this.px(20)) * Math.max(0.03, part)), Math.max(1, this.px(1.5)), C.accent);
+    } else if (names && this.index && this.named.length >= NAMES_MAX && this.namedFiles < this.index.files.length) {
+      // The reading stopped at as many names as are kept: the bar stays where it got to.
+      const part = this.namedFiles / this.index.files.length;
+      L.rect(b.x + this.px(10), b.y + b.inputH - 1, Math.round((b.w - this.px(20)) * Math.max(0.03, part)), Math.max(1, this.px(1.5)), C.bad);
     }
 
     const x = b.x + b.pad, w = b.w - b.pad * 2;
@@ -2178,10 +2292,7 @@ export class App {
     if (this.palette === 'names') {
       const file = hit && this.index ? this.index.files[hit.at] : undefined;
       if (!hit || file === undefined) return;
-      this.closePalette();
-      this.openPath(root.path + '/' + file);
-      if (this.doc && this.doc.isText) this.showLine(hit.line + 1);
-      this.focus = 'code';
+      this.goTo(file, hit.line);
       return;
     }
     if (!hit) {
@@ -2866,6 +2977,10 @@ export class App {
 
   pointer(kind: number, x: number, y: number, button: number, clicks: number, mods: number): void {
     this.layout();
+    if (kind === POINTER_DOWN) {
+      if (clicks >= 2 && Date.now() - this.definePress < 1000) return;   // the second of two presses, of which the first went to a name
+      this.definePress = 0;
+    }
     if (kind === POINTER_LEAVE && this.drag === 'tab') return;   // a tab in hand stays where the pointer was last
     this.mx = x;
     this.my = y;
@@ -2979,7 +3094,11 @@ export class App {
       if (this.overDivider(x)) cursor = 2;
       else if (this.hoverLink || this.hoverEye || this.hoverFind) cursor = 1;
       else if (this.hoverButton || this.hoverHead || (!this.tree.root && this.pick >= 0)) cursor = 1;
-      else if (this.inCode(x, y) && !this.inRect(this.codeBarV(), x, y, this.px(4)) && !this.inRect(this.codeBarH(), x, y, this.px(4))) cursor = 3;
+      else if (this.inCode(x, y) && !this.inRect(this.codeBarV(), x, y, this.px(4)) && !this.inRect(this.codeBarH(), x, y, this.px(4))) {
+        // With Command held a name is something to press: it goes to where the name is declared.
+        const on = (mods & MOD_CMD) !== 0 && !this.previewing ? this.posAt(x, y, true) : null;
+        cursor = on && this.nameAt(on.line, on.col) ? 1 : 3;
+      }
       this.host.setCursor(cursor);
       return;
     }
@@ -3069,6 +3188,11 @@ export class App {
       const p = this.posAt(x, y);
       const on = this.posAt(x, y, true).col;   // the character under the pointer, which is what a press is on
       this.dropPair();
+      if (button === 0 && clicks === 1 && !second && (mods & MOD_CMD) !== 0 && on >= 0 && this.nameAt(p.line, on)) {
+        this.define(this.nameAt(p.line, on), p.line);
+        this.definePress = Date.now();
+        return;
+      }
       if (clicks >= 3) {
         this.selA = { line: p.line, col: 0 };
         this.selB = p.line + 1 < doc.lines.length ? { line: p.line + 1, col: 0 } : { line: p.line, col: doc.lines[p.line].length };
@@ -3138,6 +3262,7 @@ export class App {
     else if (name === 'Escape') this.closePalette();
     else if (name === 'Enter') this.take(this.hitPick);
     else if (name === 'ArrowDown' || name === 'ArrowUp') {
+      this.defining = null;   // the list is in use: it stays
       this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + (name === 'ArrowDown' ? 1 : -1)));
       this.keepHitInView();
       if (this.palette === 'symbols' && this.hits[this.hitPick]) this.showLine(this.hits[this.hitPick].line + 1);
@@ -3294,6 +3419,15 @@ export class App {
         if (this.inPlace()) this.closePalette();
         this.openPalette(mode);
       }
+      return;
+    }
+    if (id === CMD_GO_TO_DEFINITION) {
+      // The name the selection is, or the one the place last pressed is in or just after.
+      const doc = this.doc, at = this.selA;
+      if (!doc || !doc.isText || this.previewing || !at) return;
+      const sel = this.selection();
+      const name = sel ? this.wordSelected(sel) : this.nameAt(at.line, at.col) || this.nameAt(at.line, at.col - 1);
+      this.define(name, sel ? sel[0].line : at.line);
       return;
     }
     if ((id === CMD_FIND_CASE || id === CMD_FIND_WORD) && this.palette === 'search') {
