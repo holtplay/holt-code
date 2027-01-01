@@ -208,7 +208,7 @@ const PALETTE_ROWS = 12;
 
 interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
 
-type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
+type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'hitBar' | 'select' | 'page' | 'tab';
 
 /** True when a listed name is `q` after what it belongs to: Recv.q, Foo::q, Type#q. */
 function belongs(name: string, q: string): boolean {
@@ -1759,6 +1759,7 @@ export class App {
     if (!this.palette) return;
     if (this.inPlace() && !keep) this.lineBack();
     this.palette = null;
+    if (this.drag === 'hitBar') this.drag = null;
     this.named = [];
     this.defining = null;
     this.rehover();
@@ -2441,11 +2442,25 @@ export class App {
 
   /** How far down the list the rows shown are. */
   private drawHitBar(b: Box & { inputH: number; rowH: number; pad: number; shown: number }): void {
-    if (this.hits.length <= b.shown || b.shown <= 0) return;
-    const track = b.shown * b.rowH;
+    const bar = this.hitBar(b);
+    if (bar) this.over.rect(bar.x, bar.y, bar.w, bar.h, C.hover, this.drag === 'hitBar' ? 0.5 : 0.3, this.px(2));
+  }
+
+  /** The bar at the side of a list that does not fit; `top` and `track` are where it runs. */
+  private hitBar(b: Box & { inputH: number; rowH: number; pad: number; shown: number }): (Box & { top: number; track: number }) | null {
+    if (this.hits.length <= b.shown || b.shown <= 0) return null;
+    const track = b.shown * b.rowH, top = b.y + b.inputH + b.pad;
     const bh = Math.max(this.px(20), Math.round((track * b.shown) / this.hits.length));
-    const by = b.y + b.inputH + b.pad + Math.round(((track - bh) * this.hitScroll) / (this.hits.length - b.shown));
-    this.over.rect(b.x + b.w - this.px(5), by, this.px(3), bh, C.hover, 0.3, this.px(2));
+    const by = top + Math.round(((track - bh) * this.hitScroll) / (this.hits.length - b.shown));
+    return { x: b.x + b.w - this.px(5), y: by, w: this.px(3), h: bh, top, track };
+  }
+
+  /** Show the list from a row on; the row chosen stays in sight, and the file shows what is chosen. */
+  private scrollHits(to: number): void {
+    this.hitScroll = Math.max(0, Math.min(Math.max(0, this.hits.length - PALETTE_ROWS), to));
+    const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
+    if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
+    this.hitPick = pick;
   }
 
   /** Go to a row of the palette: the file, and for a search hit the line, with the word marked as find marks it. */
@@ -3212,6 +3227,19 @@ export class App {
     }
 
     if (this.palette) {
+      const bar = this.palette === 'line' ? null : this.hitBar(this.paletteBox());
+      if (kind === POINTER_MOVE && this.drag === 'hitBar') {
+        // The bar is in hand: the list follows it, whatever the pointer passes over.
+        if (bar && bar.track > bar.h) this.scrollHits(Math.round(((y - this.dragOffset - bar.top) / (bar.track - bar.h)) * (this.hits.length - PALETTE_ROWS)));
+        this.hitTurn = 0;
+        return;
+      }
+      if (kind === POINTER_DOWN && button === 0 && !second && this.inRect(bar, x, y, this.px(4))) {
+        this.drag = 'hitBar';
+        this.dragOffset = y - bar!.y;
+        this.defining = null;   // the list is in use: it stays
+        return;
+      }
       const at = this.palette === 'line' ? -1 : this.hitAt(x, y);
       const choice = this.palette !== 'search' ? 0 : this.inRect(this.findChoice(1), x, y) ? 1 : this.inRect(this.findChoice(2), x, y) ? 2 : 0;
       if (kind === POINTER_MOVE) {
@@ -3480,11 +3508,7 @@ export class App {
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
         const to = this.hitScroll + rows;
         if ((to <= 0 && this.hitTurn < 0) || (to >= most && this.hitTurn > 0)) this.hitTurn = 0;   // past an end nothing is owed
-        this.hitScroll = Math.max(0, Math.min(most, to));
-        const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
-        // The row chosen is always in sight, and the file shows what is chosen.
-        if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
-        this.hitPick = pick;
+        this.scrollHits(to);
       }
       return;
     }
