@@ -2156,6 +2156,7 @@ export class App {
         for (let i = 0; i < far.length; i++) this.named.push(far[i]);
         this.rankNames();
       } else if (asked) this.closePalette();   // the line declares it, as the other kind, and nothing else does
+      else if (askedHanded) this.closePalette();   // asked of a line that gives it: nothing moves
       else {
         const h = nearest(handedHere, true);
         if (h) this.goTo(index.files[h.file], h.line);
@@ -2163,7 +2164,7 @@ export class App {
         else if (handedFar.length > 1) {
           for (let i = 0; i < handedFar.length; i++) this.named.push(handedFar[i]);
           this.rankNames();
-        } else if (askedHanded) this.closePalette();
+        }
       }
       return;
     }
