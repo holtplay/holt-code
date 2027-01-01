@@ -2047,9 +2047,10 @@ export class App {
   }
 
   private searching(): boolean {
-    // Not with the bar in hand: it would shrink under the pointer. What is wanted then is read when it is let go.
+    // Past the first lot, not with the bar in hand: it would shrink under the pointer. What is wanted then is read when it
+    // is let go. A list made anew meanwhile is read as any first lot is.
     return this.palette === 'search' && !!this.index && this.query.length >= 2 && this.hits.length < this.hitsWanted()
-      && !this.searchedAll() && this.drag !== 'hitBar';
+      && !this.searchedAll() && !(this.drag === 'hitBar' && this.hits.length >= HITS_MAX);
   }
 
   /** True when every file of the project was looked through for what is sought. */
@@ -2083,6 +2084,7 @@ export class App {
       if (this.hitsToEnd && found.length > 0) {
         this.hitPick = this.hits.length - 1;
         this.hitScroll = Math.max(0, this.hits.length - PALETTE_ROWS);
+        this.hitTurn = 0;
       }
     }
     if (this.palette === 'names') {
@@ -3303,6 +3305,7 @@ export class App {
         return;
       }
       const at = this.palette === 'line' ? -1 : this.hitAt(x, y);
+      if (at >= 0) this.hitsToEnd = false;   // the pointer is on a row: the rows stay under it
       const choice = this.palette !== 'search' ? 0 : this.inRect(this.findChoice(1), x, y) ? 1 : this.inRect(this.findChoice(2), x, y) ? 2 : 0;
       if (kind === POINTER_MOVE) {
         this.hoverFind = choice;
