@@ -573,19 +573,19 @@ function even(line: string, at: number): boolean {
 }
 
 /** True when a line ends inside a comment it opens: unless the sign stands in a string or after //. */
-function remarks(line: string): boolean {
+function remarks(line: string, hash: boolean): boolean {
   const open = line.lastIndexOf('/*');
-  if (open < 0 || line.indexOf('*/', open) >= 0 || !even(line, open) || line.trimStart().charCodeAt(0) === 35) return false;   // # dir/*
+  if (open < 0 || line.indexOf('*/', open) >= 0 || !even(line, open) || (hash && line.trimStart().charCodeAt(0) === 35)) return false;   // PHP: # dir/*
   const slashes = line.indexOf('//');
   return !(slashes >= 0 && slashes < open && even(line, slashes));
 }
 
 const REMARK_LINES = 40;
 /** True when line `i` stands in a comment that one of the lines above it opened and none closed. */
-function remarked(lines: string[], i: number): boolean {
+function remarked(lines: string[], i: number, hash: boolean): boolean {
   for (let k = i - 1; k >= 0 && k >= i - REMARK_LINES; k--) {
     const line = lines[k];
-    if (remarks(line)) return true;
+    if (remarks(line, hash)) return true;
     if (line.indexOf('*/') >= 0) return false;
   }
   return false;
@@ -612,9 +612,11 @@ interface Listing {
 }
 /** How many lines a head may run over while a bracket of it is open (Kotlin: a value a line), and while none is. */
 const HEAD_LINES = 40;
-const HEAD_BARE = 3;
+const HEAD_BARE = 8;
 /** Words that may follow the name in a head; what comes after them is not looked at. */
 const HEAD_WORDS = new Set(['implements', 'where', 'extends', 'permits']);
+/** Kotlin: words that may stand between the name and its bracket. */
+const HEAD_BEFORE = new Set(['constructor', 'private', 'internal', 'protected', 'public']);
 
 /** The list is left: the reading is outside again, or back in the list this one stood in. */
 function leave(st: Listing): void {
@@ -632,7 +634,7 @@ function listed(code: string, L: string, st: Listing, name: string): number {
   const cased = L === 'Swift' || L === 'PHP', c = L === 'C / C++', strict = c || L === 'C#';
   const n = code.length;
   let found = 0, i = 0, last = 0;
-  if (st.on === 1 && ++st.lines > (st.depth > 0 ? HEAD_LINES : HEAD_BARE)) leave(st);
+  if (st.on === 1 && code.trim().length > 0 && ++st.lines > (st.depth > 0 ? HEAD_LINES : HEAD_BARE)) leave(st);   // lines with nothing written do not count
   while (i < n) {
     const ch = code.charCodeAt(i);
     if (ch <= 32) { i++; continue; }
@@ -663,12 +665,24 @@ function listed(code: string, L: string, st: Listing, name: string): number {
         }
       } else if (st.on === 1) {
         // enum Color next(void), enum Color c; and in writing: an enum value is one of
-        if (!st.colon && st.depth === 0) { if (!strict && HEAD_WORDS.has(code.slice(i, j))) st.colon = true; else leave(st); }
+        if (!st.colon && st.depth === 0 && prev !== 64) {   // @Inject constructor(
+          const w = code.slice(i, j);
+          if (!strict && HEAD_WORDS.has(w)) st.colon = true;
+          else if (!(L === 'Java / Kotlin' && HEAD_BEFORE.has(w))) leave(st);
+        }
       } else if (st.on === 2 && st.depth === 0 && !st.over && prev !== 64 && prev !== 35 && prev !== 46 && prev !== 58) {   // not @Note, @a.Note, @field:Note
-        if (j - i === 4 && code.startsWith('case', i)) { st.fresh = true; st.run = cased; }   // Scala writes case too
+        if (j - i === 4 && code.startsWith('case', i)) { st.fresh = st.run = true; }   // Scala writes case too
         else if (cased && j - i === 8 && code.startsWith('indirect', i)) { /* indirect case */ }
         else if (st.fresh) {
-          if (j - i === name.length && code.startsWith(name, i)) found = st.kind + 1;
+          let is = j - i === name.length && code.startsWith(name, i);
+          if (!cased && st.run) {   // Scala: case Red, but not the case Red => of a match, nor case RED: of a switch
+            let k = j;
+            while (k < n && code.charCodeAt(k) <= 32) k++;
+            const after = code.charCodeAt(k);
+            if (after === 61 || after === 58) is = false;
+            st.run = false;
+          }
+          if (is) found = st.kind + 1;
           st.fresh = false;
         }
       }
@@ -734,11 +748,11 @@ export function assigned(lines: string[], lang: Language, name: string): number[
         remark = false;
         const rest = ' '.repeat(shut + 2) + raw.slice(shut + 2);
         const kind = listed(blank(rest, lang), L, list, name);
-        if (remarks(rest) && list.on !== 0) remark = true;
+        if (remarks(rest, L === 'PHP') && list.on !== 0) remark = true;
         if (kind > 0) { out.push(i, kind - 1); continue; }
       }
-    } else if (lists && (list.on !== 0 || (raw.indexOf('enum') >= 0 && !remarked(lines, i)))) {
-      const goes = remarks(raw);
+    } else if (lists && (list.on !== 0 || (raw.indexOf('enum') >= 0 && !remarked(lines, i, L === 'PHP')))) {
+      const goes = remarks(raw, L === 'PHP');
       const s = raw.trimStart(), c0 = s.charCodeAt(0);
       let kind = 0;
       // Not the inside of a comment, and not a line for the compiler (#if, #region; #[…] is a note in Rust and PHP).
