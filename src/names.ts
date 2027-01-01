@@ -66,7 +66,9 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
   const syms = outline(lines, lang, name);
   for (let i = 0; i < syms.length; i++) {
     const s = syms[i];
-    if (s.arrow) continue;   // found as a function given to the name, which counts after every declaration
+    // Asked where a name is declared, such a line is found as a function given to the name, which counts after
+    // every declaration. In the list of the project's names it stands with the rest.
+    if (s.arrow && want) continue;
     out.push({ name: s.name, lower: s.name.toLowerCase().replace(/\//g, ' '), inside: s.parent >= 0 ? syms[s.parent].name : '', file, line: s.line });
   }
 }
