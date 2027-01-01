@@ -30,13 +30,15 @@ export function declared(root: string, rel: string, file: number, out: Named[]):
   let buf;
   try {
     const path = join(root, rel);
-    if (statSync(path).size > NAMES_MAX_BYTES) return;
+    const st = statSync(path);
+    if (!st.isFile() || st.size > NAMES_MAX_BYTES) return;   // a link may lead to a pipe, which never ends
     buf = readFileSync(path);
   } catch {
     return;
   }
   if (buf.subarray(0, 8192).includes(0)) return;
   const lines = buf.toString('utf8').split('\n');
+  if (lines[0].charCodeAt(0) === 0xfeff) lines[0] = lines[0].slice(1);   // the mark some editors start a file with
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (line.length > LINE_MAX) return;   // written by a program to be run, not to be read: its names are not a person's

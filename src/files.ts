@@ -177,6 +177,10 @@ export class Document {
         d.notice = '文件太大';
         return d;
       }
+      if (!st.isFile()) {   // a pipe or a device: reading it may never end
+        d.notice = '无法读取';
+        return d;
+      }
       buf = readFileSync(path);
     } catch {
       d.notice = '无法读取';
@@ -186,7 +190,8 @@ export class Document {
       d.notice = '二进制文件';
       return d;
     }
-    const text = buf.toString('utf8');
+    let text = buf.toString('utf8');
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);   // the mark some editors start a file with is not part of its first line
     d.lines = text.split('\n');
     if (d.lines.length > 1 && d.lines[d.lines.length - 1] === '') d.lines.pop();
     let max = 0;
@@ -395,13 +400,15 @@ export function searchFile(root: string, rel: string, query: string, max: number
   let buf;
   try {
     const path = join(root, rel);
-    if (statSync(path).size > SEARCH_MAX_BYTES) return out;
+    const st = statSync(path);
+    if (!st.isFile() || st.size > SEARCH_MAX_BYTES) return out;   // a link may lead to a pipe, which never ends
     buf = readFileSync(path);
   } catch {
     return out;
   }
   if (buf.subarray(0, 8192).includes(0)) return out;
-  const text = buf.toString('utf8');
+  let text = buf.toString('utf8');
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);   // as the file is shown: without the mark at its start
   const n = query.length;
   const wordStart = whole && wordGoesOn(query, 0), wordEnd = whole && wordGoesOn(query, n - 1);
   const low = exact ? text : text.toLowerCase();

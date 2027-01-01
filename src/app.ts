@@ -278,8 +278,8 @@ export class App {
   private hoverHead = false;
 
   /**
-   * The panel for going to a file by name ('files'), searching every file ('search'), going to a line ('line')
-   * or to something the file declares ('symbols').
+   * The panel for going to a file by name ('files'), searching every file ('search'), going to a line ('line'),
+   * to something the file declares ('symbols') or to something any file of the project declares ('names').
    */
   private palette: null | 'files' | 'search' | 'line' | 'symbols' | 'names' = null;
   /** What the file shown declares, listed when the panel for it opened. */
@@ -489,6 +489,7 @@ export class App {
     if (this.inPlace()) this.lineBack();
     if (this.palette || this.switcher) this.hoverFind = 0;   // the pointer was over the panel that goes, not over the bar
     this.palette = null;
+    this.named = [];
     this.pick = -1;
     this.hoverHead = false;
     if (isDirectory(clean)) {
@@ -1688,6 +1689,7 @@ export class App {
   private openSwitcher(): void {
     if (this.inPlace()) this.lineBack();
     this.palette = null;
+    this.named = [];
     this.hoverFind = 0;
     this.recents = this.host.recent();
     this.switcher = true;
@@ -1720,6 +1722,7 @@ export class App {
     if (!this.palette) return;
     if (this.inPlace() && !keep) this.lineBack();
     this.palette = null;
+    this.named = [];
     this.rehover();
   }
 
@@ -1871,7 +1874,7 @@ export class App {
     this.rankedAt = Date.now();
     this.hits = [];
     this.hitPick = 0;
-    if (q.length < 2) return;   // one letter fits nearly every name
+    if (q.length === 0 || (q.length < 2 && q.charCodeAt(0) < 128)) return;   // one letter fits nearly every name; one character of Chinese is a word
     const scored: { at: number; score: number }[] = [];
     for (let i = 0; i < named.length; i++) {
       const score = matchScore(named[i].lower, q);
@@ -2106,14 +2109,19 @@ export class App {
         // The name, what it is declared inside, and at the right the file and line it is in.
         const file = this.index ? this.index.files[hit.at] || '' : '';
         const base = file.slice(file.lastIndexOf('/') + 1);
-        const where = `${base}:${hit.line + 1}`;
-        const whereX = Math.max(x + Math.round(w / 2), right - L.measure(FONT_UI, where));
+        // A long file name is cut, not the line after it.
+        const lineText = `:${hit.line + 1}`;
+        const lineW = L.measure(FONT_UI, lineText);
+        const whereX = Math.max(x + Math.round(w / 2), right - L.measure(FONT_UI, base) - lineW);
+        const baseEnd = Math.min(right - lineW, whereX + L.measure(FONT_UI, base));
         const look = iconFor(base, false, false);
         const cy = this.uiTop(y, b.rowH, FONT_CODE);
         L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
         const nameEnd = L.text(FONT_CODE, hit.path, x + this.px(36), cy, C.bright, 1, whereX - this.px(16));
         if (hit.text) L.text(FONT_CODE, hit.text, nameEnd + this.px(12), cy, C.faint, 1, whereX - this.px(16));
-        L.text(FONT_UI, where, whereX, this.uiTop(y, b.rowH, FONT_UI), C.dim, 1, right);
+        const uy = this.uiTop(y, b.rowH, FONT_UI);
+        L.text(FONT_UI, base, whereX, uy, C.dim, 1, baseEnd);
+        L.text(FONT_UI, lineText, baseEnd, uy, C.faint, 1, right);
         continue;
       }
       const slash = hit.path.lastIndexOf('/');
