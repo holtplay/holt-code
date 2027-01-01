@@ -103,6 +103,7 @@ function blank(line: string, lang: Language): string {
   let out = '', i = 0;
   while (i < n) {
     const c = line.charCodeAt(i);
+    if (c === 39 && lang.name === 'Rust' && line.charCodeAt(i + 1) !== 92 && line.charCodeAt(i + 2) !== 39) { out += ' '; i++; continue; }   // a lifetime: 'a
     if (c === 34 || c === 39 || c === 96) {
       let j = i + 1;
       while (j < n && line.charCodeAt(j) !== c) j += line.charCodeAt(j) === 92 ? 2 : 1;
@@ -146,8 +147,8 @@ function together(before: string, words: Set<string>, values: boolean): boolean 
   let depth = 0;
   for (let k = m[0].length; k < before.length; k++) {
     const c = before.charCodeAt(k);
-    if (c === 40 || c === 91 || c === 123 || c === 60) depth++;
-    else if (c === 41 || c === 93 || c === 125 || (c === 62 && before.charCodeAt(k - 1) !== 61)) depth--;
+    if (c === 40 || c === 91 || c === 123) depth++;
+    else if (c === 41 || c === 93 || c === 125) depth--;
     else if (c === 59 || (c === 61 && !values)) return false;
   }
   return depth === 0;
@@ -171,12 +172,37 @@ function unpacked(before: string, after: string): boolean {
   return /^([,}\]]|=(?![=>])|$)/.test(after);
 }
 
+/** True when a line opens a bracket that it does not close. */
+function opens(code: string): boolean {
+  let depth = 0;
+  for (let k = 0; k < code.length; k++) {
+    const c = code.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) depth++;
+    else if (c === 41 || c === 93 || c === 125) depth--;
+  }
+  return depth > 0;
+}
+
+/** True when a name is one of those between the two bars of a block or a closure: `|a, NAME|`, `do |k, NAME|`. */
+function piped(before: string, after: string): boolean {
+  const bar = before.lastIndexOf('|');
+  if (bar < 0 || before.charCodeAt(bar - 1) === 124) return false;   // || is an operator
+  // The bar opens a list where a value could not go on: after a bracket, a comma, =, `do` or `move`, or first.
+  const lead = before.slice(0, bar).trimEnd();
+  const l = lead.charCodeAt(lead.length - 1);
+  if (lead.length > 0 && l !== 40 && l !== 44 && l !== 61 && l !== 123 && !/\b(do|move)$/.test(lead)) return false;
+  if (!/^[\s\w&:<>,()\[\]]*$/.test(before.slice(bar + 1))) return false;
+  const close = after.indexOf('|');
+  return close >= 0 && after.charCodeAt(close + 1) !== 124 && /^[\s\w&:<>,()\[\]]*$/.test(after.slice(0, close));
+}
+
 /**
  * What a function takes, on the line that starts the function: `function f(a, NAME: T) {`. 0 when the name is not
  * that, 1 when it is, 2 when it is also made a member of the class (`constructor(private NAME: T)`).
  */
 function parameter(lang: Language, typed: boolean, code: string, before: string, after: string): number {
-  const open = before.indexOf('(');
+  const pub = /^\s*(?:[\w@]+\s+)*pub\([a-z ]+\)/.exec(before);   // pub(crate) fn: that bracket is not the list
+  const open = before.indexOf('(', pub ? pub[0].length : 0);
   if (open < 0) return 0;
   // Where the name stands among the brackets: inside the first list (for Go also the second, after what the function
   // belongs to), directly, and not in a value to fall back on.
@@ -200,7 +226,16 @@ function parameter(lang: Language, typed: boolean, code: string, before: string,
     if (first && NO_CALL.has(first[1])) return 0;
     const end = code.trimEnd();
     if (typed) { if (!/(\)|\{|,|\)\s*(const|override|noexcept|final)\s*\{?|\)\s*throws [\w., ]+\{?|\)\s*:.*)$/.test(end) || end.endsWith(';')) return 0; }
-    else if (!/\)\s*(:\s*[^={]+)?\s*\{$/.test(end) || /\bfunction\b|=>/.test(code)) return 0;
+    else {
+      // After the bracket that closes the list: nothing but what the method gives back, and the brace.
+      let d = 0, close = -1;
+      for (let k = open; k < end.length; k++) {
+        const c = end.charCodeAt(k);
+        if (c === 40) d++;
+        else if (c === 41 && --d === 0) { close = k; break; }
+      }
+      if (close < 0 || !/^\s*(:\s*.+)?\s*\{$/.test(end.slice(close + 1))) return 0;
+    }
   }
   // What stands before the name, less the marks and words that may: ...NAME, *NAME, &NAME, mut NAME, private NAME.
   let lead = before, member = false;
@@ -253,7 +288,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     if (raw.indexOf(name) < 0) continue;
     const start = raw.trimStart();
     if (start.startsWith('*') || start.startsWith('/*')) continue;   // the inside of a comment of several lines
-    if (L === 'PHP' && new RegExp('\\bdefine\\(\\s*[\'"]' + name.replace(/\$/g, '\\$') + '[\'"]').test(raw)) { out.push(i, 0); continue; }
+    if (L === 'PHP' && new RegExp('\\bdefine\\(\\s*[\'"]' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\'"]').test(raw)) { out.push(i, 0); continue; }
     const code = blank(raw, lang);
     const first = /^\s*([\w$]+)/.exec(code);
     const head = first ? first[1] : '';
@@ -263,7 +298,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       const php = L === 'PHP' && at > 0 && code.charCodeAt(at - 1) === 36;   // $name: the sign is not of the name
       if ((at > 0 && !php && isWord(code.charCodeAt(at - 1))) || (end < code.length && isWord(code.charCodeAt(end)))) continue;
       tried++;
-      const before = code.slice(0, php ? at - 1 : at).trimEnd(), after = code.slice(end).trimStart();
+      const before = code.slice(0, php ? at - 1 : at).trimEnd(), after = code.slice(end).trim();
       const a0 = after.charCodeAt(0), a1 = after.charCodeAt(1);
       const value = a0 === 61 && a1 !== 61 && a1 !== 62 && a1 !== 126;   // = but not ==, => or =~
       const prev = before.charCodeAt(before.length - 1);
@@ -275,17 +310,19 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       if (word.length > 0 && words.has(word) && !(lastWord(before) === 'mut' && word !== 'let' && word !== 'static')) is = true;   // const NAME, let mut NAME (not &mut NAME)
       else if (L === 'C / C++' && /^\s*#\s*define$/.test(before)) is = true;
       else if (took > 0) { is = true; member = took === 2; }   // function f(NAME: T)
-      else if (prev === 44 && together(before, words, ts || L === 'Swift' || L === 'WGSL / GLSL')) is = true;   // let a = 1, NAME; local a, NAME
+      else if (prev === 44 && /^(=(?![=>])|[,;:]|$)/.test(after) && together(before, words, ts || L === 'Swift' || L === 'WGSL / GLSL')) is = true;   // let a = 1, NAME; local a, NAME
       else if (ts && unpacked(before, after)) is = true;   // const { a, NAME } = …
-      else if (/\bfor\s*\(?\s*(?:[\w$]+\s*,\s*)*$/.test(before) && /^(,\s*[\w$]+\s*)*\s*(in|of)\b/.test(after) && word !== 'in') is = true;   // for NAME in, for k, NAME in
+      else if (/\bfor\s*\(?\s*(?:[\w$]+\s*,\s*)*$/.test(before) && /^(,\s*[\w$]+\s*)*\s*\)?\s*(in|of)\b/.test(after) && word !== 'in') is = true;   // for NAME in, for k, NAME in
       else if (L === 'Lua' && word === 'for' && value) is = true;   // for NAME = 1, n
       else if (L === 'Python' && word === 'as' && /^([:,)]|$)/.test(after)) is = true;   // except E as NAME:, with f() as NAME:
       else if (L === 'Ruby' && /^rescue\b.*=>$/.test(lead)) is = true;   // rescue E => NAME
-      else if ((L === 'Ruby' || L === 'Rust') && /\|\s*(?:(?:mut\s+|&)?[\w]+\s*(?::[^,|]*)?,\s*)*(?:mut|&)?$/.test(before) && /^(:[^,|]*)?(,[^|]*)?\|/.test(after) && (prev === 124 || prev === 44 || word === 'mut')) is = true;   // |a, NAME|
-      else if (ts && /\bcatch\s*\($/.test(before) && a0 === 41) is = true;   // catch (NAME)
+      else if ((L === 'Ruby' || L === 'Rust') && piped(before, after)) is = true;   // |a, NAME|
+      else if (/(^|[}\s;])catch\s*\($/.test(before) && (a0 === 41 || a0 === 58)) is = true;   // catch (NAME), catch (NAME: T)
+      else if (L === 'PHP' && (word === 'as' || /\bcatch\s*\([\w\\|\s]+$/.test(before)) && /^[)=]/.test(after)) is = true;   // foreach ($xs as $NAME), catch (E $NAME)
+      else if (L === 'PHP' && /^\s*(?:(?:private|public|protected|static|readonly|var)\s+)+(?:\??[\w\\|]+)?$/.test(before) && /^(=(?!=)|;)/.test(after)) is = member = true;   // private ?string $NAME = null;
       else if (go && ((a0 === 58 && a1 === 61) || /^(,\s*[\w]+\s*)+:=/.test(after))) is = true;   // NAME :=, NAME, err :=
       else if (go && group && before.length === 0 && /^(=|$|[\w.\[\]*]+\s*(=|$))/.test(after)) is = true;   // a line of a group
-      else if (go && before.length === 0 && /^\s/.test(code) && !lang.keywords.has(name) && /^[*\[\]\w.]+(\{\})?(\s+`[^`]*`)?$/.test(after)) is = member = true;   // a field of a struct: Name string
+      else if (go && before.length === 0 && /^\s/.test(code) && code.charCodeAt(end) <= 32 && !lang.keywords.has(name) && /^(func\b.*|chan\b.*|[*\[\]\w.]+(\{\})?(\s+`[^`]*`)?)$/.test(after)) is = member = true;   // a field of a struct: Name string
       else if (word.length > 0 && MEMBER.has(word) && /^[\s\w]*$/.test(before) && /^([:=;!?]|$)/.test(after) && !(a0 === 61 && (a1 === 61 || a1 === 62))) is = member = true;   // private NAME: T
       else if (ts && before.length === 0 && /^\s/.test(code) && /^[?!]?:\s.*;$/.test(after)) is = member = true;   // NAME: T;  NAME?: T;
       else if (L === 'Rust' && /^pub(\([a-z]+\))?$/.test(lead) && a0 === 58) is = member = true;   // pub NAME: T,
@@ -294,14 +331,13 @@ export function assigned(lines: string[], lang: Language, name: string): number[
         // int NAME = 1; Type NAME; for (int NAME = 0; List<T> NAME; char *NAME; T[] NAME
         const type = (word.length > 0 && (!lang.keywords.has(word) || lang.types.has(word)) && !NO_CALL.has(word)) || /[\w>\]]\s*[*&]+$/.test(before) || /[\w?](>+|\[\])\??$/.test(before);
         if (type && one && !/[=]/.test(before)) is = true;
-        else if (type && /^[:)]/.test(after) && /\b(for(each)?|catch)\s*\([^()]*$/.test(code.slice(0, at))) is = true;   // for (T NAME : xs), catch (E NAME)
-        else if (prev === 44 || (prev === 42 && /,\s*\*+$/.test(before))) {
-          // int a, NAME;  char *a, *NAME = 0;
-          const m = /^\s*(?:[\w<>:\[\]]+\s+)+[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?(?:\s*,\s*[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?)*\s*,\s*\**$/.exec(before);
-          if (m && /^(=(?![=>])|;|,|\[)/.test(after) && !lang.keywords.has(head) || (m && lang.types.has(head) && /^(=(?![=>])|;|,|\[)/.test(after))) is = true;
-        }
+        else if (type && /^([:)]|in\b)/.test(after) && /\b(for(each)?|catch)\s*\([^()]*$/.test(code.slice(0, at))) is = true;   // for (T NAME : xs), catch (E NAME)
       }
-      if (!is && byValue && !code.trimEnd().endsWith(',')) {
+      if (!is && typed && (prev === 44 || (prev === 42 && /,\s*\*+$/.test(before))) && (!NO_CALL.has(head) || head === 'for') && /^(=(?![=>])|;|,|\[)/.test(after)) {
+        // int a, NAME;  char *a, *NAME = 0;  int a = 1, NAME = 2;
+        if (/^\s*(?:for\s*\(\s*)?(?:[\w<>:\[\]]+\s+)+[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?(?:\s*,\s*[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?)*\s*,\s*\**$/.test(before) && (!lang.keywords.has(head) || lang.types.has(head) || head === 'for')) is = true;
+      }
+      if (!is && byValue && !(code.trimEnd().endsWith(',') && !opens(code))) {   // name = 1, alone on its line is a field of a table or a named argument
         // The first time the name is given a value in a function: at the start of the line, or through self.
         const own = lead.replace(/^(export|local|readonly|declare(\s+-\w+)*|global|override)\s+/, '');
         const self = /^(self\.|@{1,2}|\$this->)$/.test(own);
@@ -313,6 +349,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
         else if (is) valued = true;
       }
       if (!is) continue;
+      if (byValue && !member) valued = true;   // declared here: a value given further down only changes it
       if (!member && /\b(private|public|protected|internal|fileprivate|readonly|lateinit)\b[^(),;=]*$/.test(before)) member = true;   // private final String NAME; private val NAME
       out.push(i, member ? 1 : 0);
       break;

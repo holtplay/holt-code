@@ -2113,10 +2113,7 @@ export class App {
       else if (s.line === from.line) asked = s;
       else inFile.push(s);
     }
-    const kind = (list: Named[]): Named[] => {
-      const fit = list.filter((s) => !!s.member === from.member);
-      return fit.length > 0 ? fit : list;
-    };
+    const fit = (list: Named[]): Named[] => list.filter((s) => !!s.member === from.member);
     // The nearest line above the one asked from; failing one, and when `below` allows, the first below.
     const nearest = (list: Named[], below: boolean): Named | null => {
       let near: Named | null = null;
@@ -2127,23 +2124,27 @@ export class App {
       }
       return near;
     };
-    if (!beside) {
+    // The line asked from declares the name itself, as the kind of thing that was pressed (in `const n = this.n`
+    // the line declares the variable, and a press on the member asks after something else).
+    const own = !!asked && !!asked.member === from.member;
+    if (!beside && !own) {
       // Nothing of that name is declared as a function or a type in the file asked in: a variable of the file is
       // nearer than a function of another file. A member may stand anywhere in its class; a variable stands above.
-      // It was asked where it is declared: unless the line declares one of the other kind (const n = this.n).
-      if (asked && (!!asked.member === from.member || !inFile.some((s) => !!s.member === from.member))) { this.closePalette(); return; }
-      const v = nearest(kind(inFile), from.member || count === 0);
+      const v = nearest(fit(inFile), from.member);
       if (v) { this.goTo(index.files[v.file], v.line); return; }
     }
     if (count === 0 && !here) {
-      // No function or type of that name anywhere, and nothing in the file: the one place of the project that gives
-      // it a value, or the list of those that do.
-      const far = kind(others);
+      // No function or type of that name anywhere. Asked where it is declared, nothing moves; else whatever the
+      // file gives that name, of either kind; else the one place of the project that does, or the list of them.
+      if (own) { this.closePalette(); return; }
+      const v = nearest(inFile, true);
+      if (v) { this.goTo(index.files[v.file], v.line); return; }
+      const all = fit(others), far = all.length > 0 ? all : others;
       if (far.length === 1) this.goTo(index.files[far[0].file], far[0].line);
       else if (far.length > 1) {
         for (let i = 0; i < far.length; i++) this.named.push(far[i]);
         this.rankNames();
-      }
+      } else if (asked) this.closePalette();   // the line declares it, as the other kind, and nothing else does
       return;
     }
     if (count === 1 && one) this.goTo(index.files[one.file], one.line);
