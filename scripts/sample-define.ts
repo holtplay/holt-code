@@ -9,3 +9,12 @@ class Counter {
     return count > LIMIT ? LIMIT : count;
   }
 }
+
+export function total(
+  counters: Counter[],
+  extra: number,
+): number {
+  return counters.reduce((sum, each) => {
+    return sum + each.add(extra);
+  }, 0);
+}

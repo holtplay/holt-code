@@ -90,7 +90,7 @@ const MEMBER = new Set('private public protected internal static readonly declar
 const ACCESS = new Set('private public protected internal fileprivate readonly lateinit'.split(' '));
 /** Words that start a statement, or stand before a bracket that is no list of what a function takes. */
 const NO_CALL = new Set('if for while switch catch return else do with elif unless until foreach lock using when match and or not in is new throw typeof sizeof await yield assert print case guard delete goto co_return co_yield typedef nameof select defer go'.split(' '));
-const HEADER = /^\s*(?:(?:export|default|async|pub(?:\([a-z]+\))?|static|private|public|protected|internal|fileprivate|override|open|final|abstract|virtual|inline|extern|unsafe|const|local|suspend|mutating|required|convenience|@\w+)\s+)*(?:(?:function|fn|func|fun|def)\b|init\s*\()/;
+const HEADER = /^\s*(?:(?:export|default|async|pub(?:\([a-z]+\))?|static|private|public|protected|internal|fileprivate|override|open|final|abstract|virtual|inline|extern|unsafe|const|local|suspend|mutating|required|convenience|operator|infix|tailrec|actual|expect|@\w+)\s+)*(?:(?:function|fn|func|fun|def)\b|init\s*\()/;
 const sets: Record<string, Set<string>> = {};
 
 function isWord(c: number): boolean {
@@ -277,7 +277,8 @@ function shaped(lang: Language, typed: boolean, before: string, after: string): 
 const LITERAL: Record<string, RegExp> = {
   'TypeScript': /\bfunction\s*\*?\s*[\w$]*\s*(?:<[^>()]*>)?$/,
   'Lua': /\bfunction$/,
-  'PHP': /(?:^|[^$\w])(?:function|fn)\s*&?$/,
+  'PHP': /(?:^|[^$\w>:])(?:function|fn)\s*&?$/,
+  'Ruby': /->$/,
   'Go': /\bfunc$/,
   'Java / Kotlin': /\bfun$/,
   'C / C++': /\]$/,
@@ -291,6 +292,31 @@ const BLOCK: Record<string, [RegExp, RegExp]> = {
     new RegExp('^' + TYPE + '\\s*(?:,\\s*\\w+\\s*' + TYPE + '\\s*)*\\)?\\s*(?:async\\s+)?(?:throws\\s+)?(?:->\\s*[\\w.<>\\[\\]?]+\\s*)?in\\b'),
   ],
 };
+
+/** Where the bracket opens that the end of a text stands in, or -1. */
+function enclosing(text: string): number {
+  for (let k = text.length - 1, d = 0; k >= 0; k--) {
+    const c = text.charCodeAt(k);
+    if (c === 41 || c === 93 || c === 125) d++;
+    else if ((c === 40 || c === 91 || c === 123) && --d < 0) return k;
+  }
+  return -1;
+}
+
+/** True when a text ends in a comparison: ==, !=, <=, >=. */
+function compares(text: string): boolean {
+  const two = text.slice(-2);
+  return two === '==' || two === '!=' || two === '<=' || two === '>=';
+}
+
+/** True when the brace at `at` opens the arms of a choice or the body of a statement, not a block that is a value. */
+function arms(before: string, at: number): boolean {
+  const pre = before.slice(0, at).trimEnd();
+  if (/(^|[^\w$])(when|else|try|do|finally|->)$/.test(pre)) return true;
+  if (pre.charCodeAt(pre.length - 1) !== 41) return false;
+  const open = enclosing(pre.slice(0, -1));
+  return open >= 0 && /(^|[^\w$.])(when|if|while|for|catch|switch)\s*$/.test(pre.slice(0, open));
+}
 
 /**
  * What a function takes, when the function is written where a value goes: `(a, NAME) => …`, `NAME => …`,
@@ -308,28 +334,40 @@ function lambda(lang: Language, typed: boolean, code: string, before: string, af
       // Where a value may start; after `):` and after one bar stands the type the function gives back.
       const two = before.slice(-2);
       if (before.length === 0 || p === 40 || p === 44 || p === 91 || p === 123 || p === 63 || two === '=>' || two === '&&' || two === '||' || two === '??') return 1;
-      if (p === 61) return two !== '==' && two !== '!=' && two !== '<=' && two !== '>=' ? 1 : 0;
+      if (p === 61) return compares(before) ? 0 : 1;
       return p === 58 && !/\)\s*:$/.test(before) ? 1 : 0;
     }
-    return p === 40 || p === 44 || p === 61 || w === 'return' ? 1 : 0;   // not `int Count => …`, which is a member
+    // Not `int Count => …`, which is a member, and not an arm of a choice: `Low => 1, High => 2`.
+    if (upper) return 0;
+    if (p === 44) return before.charCodeAt(enclosing(before)) === 40 ? 1 : 0;
+    return p === 40 || p === 58 || (p === 61 && !compares(before)) || w === 'return' ? 1 : 0;
   }
-  if (jk && after.startsWith('->') && !upper && (p === 40 || p === 61 || w === 'return' || (p === 44 && before.indexOf('(') >= 0))) return 1;   // NAME -> …
+  if (jk && after.startsWith('->') && !upper && (p === 40 || (p === 61 && !compares(before)) || w === 'return' || (p === 44 && before.charCodeAt(enclosing(before)) === 40))) return 1;   // NAME -> …
   if (L === 'Python' && /\blambda\s*(?:\**\w+\s*(?:=[^,:]*)?,\s*)*\**$/.test(before) && /^[,:=]/.test(after)) return 1;
   const block = BLOCK[L];
-  if (block && !(jk && upper) && block[0].test(before) && block[1].test(after)) return 1;
+  if (block && !(jk && upper) && block[1].test(after)) {
+    const m = block[0].exec(before);
+    if (m && !arms(before, m.index)) return 1;
+  }
   // The bracket the name stands in, and for TypeScript the ones of a value taken apart on the way to it.
-  let open = -1, patterns = 0;
+  let open = -1, patterns = 0, outer = 0;
   for (let k = before.length - 1, d = 0; k >= 0; k--) {
     const c = before.charCodeAt(k);
     if (c === 41 || c === 93 || c === 125) d++;
     else if (c === 40 || c === 91 || c === 123) {
       if (d > 0) d--;
       else if (c === 40) { open = k; break; }
-      else if (ts && patterns < 2) patterns++;
-      else return 0;
+      else if (ts && patterns < 2) {
+        // A value taken apart stands where a name could; after a colon it is one only inside another.
+        let lead = before.slice(0, k).trimEnd();
+        if (lead.endsWith('...')) lead = lead.slice(0, -3).trimEnd();
+        outer = lead.charCodeAt(lead.length - 1);
+        if (outer !== 40 && outer !== 44 && outer !== 91 && outer !== 123 && outer !== 58) return 0;
+        patterns++;
+      } else return 0;
     }
   }
-  if (open < 0) return 0;
+  if (open < 0 || (patterns > 0 && outer !== 40 && outer !== 44)) return 0;
   // Not in a value to fall back on, at any of those depths.
   const value: boolean[] = [];
   let depth = 0;
@@ -358,34 +396,50 @@ function lambda(lang: Language, typed: boolean, code: string, before: string, af
   const q = pre.charCodeAt(pre.length - 1);
   const literal = LITERAL[L];
   let ok = false;
-  if (literal && literal.test(pre)) ok = L === 'Go' ? code.trimEnd().endsWith('{') : L === 'C / C++' ? /^(\{|->|mutable\b|noexcept\b)/.test(rest) : true;   // Go: `func(a T) {` is a function, `func(a T)` alone a type
+  if (literal && literal.test(pre)) {
+    if (L === 'Go') {
+      // `func(a T) {` is a function and `func(a T)` alone a type; `func(T, U) {` names nothing: a name has its type after a space.
+      const list = before.slice(open + 1) + ' ' + name + ' ' + after.slice(0, close);
+      ok = code.trimEnd().endsWith('{') && /[\w\]]\s+[\w*\[(.]/.test(list.trim()) && !(after.startsWith('.') && !after.startsWith('...'));
+    } else if (L === 'C / C++') {
+      // [&](T a) { … }, and not what is taken out of a table and called: table[i](a)
+      const from = enclosing(pre.slice(0, -1)), lead = pre.slice(0, Math.max(0, from)).trimEnd(), l = lead.charCodeAt(lead.length - 1);
+      ok = from >= 0 && !(isWord(l) && lastWord(lead) !== 'return') && l !== 41 && l !== 93 && /^(\{|->|mutable\b|noexcept\b)/.test(rest);
+    } else ok = true;
+  }
   else if ((ts || cs) && rest.startsWith('=>')) ok = true;
-  else if (ts && /^:[^=;]*=>/.test(rest)) ok = !(isWord(q) || q === 41 || q === 93) || lastWord(pre) === 'async';   // (NAME): T => …, and not the two arms of a choice
-  else if (jk && rest.startsWith('->') && !upper) ok = true;   // (Int, String) -> Unit is a type
+  else if (ts && /^:\s*[\w$.\[\]| &?]*(<[^()=;]*>)?(\[\])*\s*=>/.test(rest)) ok = !(isWord(q) || q === 41 || q === 93 || q === 63) || lastWord(pre) === 'async';   // (NAME): T => …, and not the two arms of a choice
+  else if (jk && rest.startsWith('->') && !upper) ok = !(isWord(q) && lastWord(pre) !== 'return') && q !== 93 && !compares(pre);   // not (Int, String) -> Unit, a type, nor check(a) ->, an arm of a choice
   if (!ok) return 0;
   const bare = before.endsWith('...') ? before.slice(0, -3).trimEnd() : before;
   const b = bare.charCodeAt(bare.length - 1);
   if (patterns > 0) return (b === 123 || b === 91 || b === 44 || b === 58) && /^([,}\]]|=(?![=>]))/.test(after) ? 1 : 0;
   const is = shaped(lang, typed, before, after);
   if (is > 0 || !(cs || jk)) return is;
+  if (cs && (upper || (isWord(q) && lastWord(pre) !== 'return') || q === 93 || compares(pre))) return 0;   // (Low, High) => 1 and n when Even(a) => 1 are arms of a choice
   return (b === 40 || b === 44) && /^[,)]/.test(after) ? 1 : 0;   // (a, NAME) -> with no types
 }
 
 const WRAP_LINES = 24;
+/** The lines of a file with their strings and comments blanked, as far as asked for, and how much reading is left. */
+interface Wrap { lines: string[]; left: number }
+const WRAP_CHARS = 2_000_000;
 
 /**
  * What a function takes, when the list runs over several lines: the lines from the one that opens the bracket to the
  * one that closes it are read as one. 0 when the name does not stand in such a list, or is not one of what is taken;
  * else as `parameter()` says, or 3 for a function written where a value goes.
  */
-function wrapped(lines: string[], lang: Language, typed: boolean, i: number, code: string, at: number, name: string): number {
+function wrapped(lines: string[], lang: Language, typed: boolean, i: number, code: string, at: number, name: string, seen: Wrap): number {
   const ts = lang.name === 'TypeScript';
+  if (seen.left <= 0) return 0;
+  const bare = (j: number): string => { seen.left -= lines[j].length + 8; return seen.lines[j] ?? (seen.lines[j] = blank(lines[j], lang)); };
   const head = /^\s*([\w$]+)/.exec(code);
   if (head && /^(return|if|elif|else|while|switch|case|throw)$/.test(head[1])) return 0;   // cheap: most lines a name is used on
   // Up to the bracket the name stands in.
   let top = -1, patterns = 0, d = 0;
   for (let j = i; top < 0 && j >= 0 && j > i - WRAP_LINES; j--) {
-    const text = j === i ? code.slice(0, at) : blank(lines[j], lang);
+    const text = j === i ? code.slice(0, at) : bare(j);
     if (j < i && d === 0) {
       const e = text.trimEnd(), last = e.charCodeAt(e.length - 1);
       if (last === 59 || last === 125) return 0;   // a statement ends there: no list runs on from it
@@ -404,26 +458,33 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
   }
   if (top < 0) return 0;
   // Down to where it closes.
-  let bottom = -1;
+  let bottom = -1, rest = '';
   d = patterns + 1;
   for (let j = i; bottom < 0 && j < lines.length && j < i + WRAP_LINES; j++) {
-    const text = j === i ? code.slice(at + name.length) : blank(lines[j], lang);
+    const text = j === i ? code.slice(at + name.length) : bare(j);
     for (let k = 0; k < text.length; k++) {
       const c = text.charCodeAt(k);
       if (c === 40 || c === 91 || c === 123) d++;
-      else if ((c === 41 || c === 93 || c === 125) && --d === 0) { bottom = j; break; }
+      else if ((c === 41 || c === 93 || c === 125) && --d === 0) { bottom = j; rest = text.slice(k + 1).trim(); break; }
     }
   }
   if (bottom < 0 || (top === i && bottom === i)) return 0;   // on one line it has been looked at already
   let joined = '', pos = 0;
   for (let j = top; j <= bottom; j++) {
     if (j === i) pos = joined.length + at;
-    joined += (j === i ? code : blank(lines[j], lang)) + ' ';
+    joined += (j === i ? code : bare(j)) + ' ';
     if (joined.length > 2 * LINE_MAX) return 0;
   }
   const php = lang.name === 'PHP' && joined.charCodeAt(pos - 1) === 36;
   const before = joined.slice(0, php ? pos - 1 : pos).trimEnd(), after = joined.slice(pos + name.length).trim();
-  const took = parameter(lang, typed, joined, before, after);
+  // A list that is itself inside another, or one of several things, is what a call is given: f(a,\n b)) {, g(a,\n b),
+  let took = 0;
+  const r0 = rest.charCodeAt(0);
+  if (r0 !== 41 && r0 !== 44 && r0 !== 93) {
+    took = parameter(lang, typed, joined, before, after);
+    // Where the type comes first a call looks the same; a function has its brace, on that line or alone on the next.
+    if (took > 0 && typed && !HEADER.test(joined) && rest.length === 0 && !(bottom + 1 < lines.length && lines[bottom + 1].trimStart().startsWith('{'))) took = 0;
+  }
   return took > 0 ? took : lambda(lang, typed, joined, before, after, name) > 0 ? 3 : 0;   // 3: of a function inside another
 }
 
@@ -440,6 +501,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
   let group = false;   // Go: inside const ( … ) or var ( … )
   let valued = false;   // a first value has been seen in this function: the later ones only change it
   let through = false;   // and one given through self in this class
+  const seen: Wrap = { lines: [], left: WRAP_CHARS };
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     if (go) {
@@ -450,7 +512,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
     if (raw.indexOf(name) < 0) continue;
     const start = raw.trimStart();
-    if (lang.block.length > 0 && (start.startsWith('* ') || start === '*' || start.startsWith('*/') || start.startsWith('/*'))) continue;   // the inside of a comment of several lines
+    if (lang.block.length > 0 ? start.startsWith('*') || start.startsWith('/*') : start.startsWith('* ')) continue;   // the inside of a comment of several lines
     if (L === 'PHP' && new RegExp('\\bdefine\\(\\s*[\'"]' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\'"]').test(raw)) { out.push(i, 0); continue; }
     const code = blank(raw, lang);
     const first = /^\s*([\w$]+)/.exec(code);
@@ -513,7 +575,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
         else if (is) valued = true;
       }
       if (!is) {
-        const took = wrapped(lines, lang, typed, i, code, at, name);   // a list of what a function takes, over several lines
+        const took = wrapped(lines, lang, typed, i, code, at, name, seen);   // a list of what a function takes, over several lines
         if (took > 0) { is = true; member = took === 2; inner = took === 3; }
       }
       if (!is) continue;
