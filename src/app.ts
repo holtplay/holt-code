@@ -321,6 +321,9 @@ export class App {
   /** How long the list was then, and where the pointer last was with the bar in hand. */
   private hitHeldOf = 0;
   private hitHeldY = 0;
+  /** Where the bar in hand last put the list: the row it showed from, and that place before rounding to a row. */
+  private hitHeldTo = 0;
+  private hitHeldExact = 0;
   private index: ProjectFiles | null = null;
   /** How many files of the index the search has read. */
   private scanned = 0;
@@ -3239,13 +3242,18 @@ export class App {
       if (kind === POINTER_MOVE && this.drag === 'hitBar') {
         // The bar is in hand: the list goes as far from where it was taken as the pointer has, whatever it passes over
         // and however the list has grown since.
-        if (this.hits.length !== this.hitHeldOf) {
-          // The list is another length than when the bar was taken: it is taken anew where the pointer last was, and does not leap.
-          this.hitHeld = this.hitScroll;
+        if (this.hits.length !== this.hitHeldOf || this.hitScroll !== this.hitHeldTo) {
+          // The list is another length, or something else moved it: the bar is taken anew where the pointer last was, and
+          // the list does not leap. Part of a row already gone is kept, or a slow pull over a list that grows would go nowhere.
+          this.hitHeld = this.hitScroll === this.hitHeldTo ? Math.max(0, Math.min(this.hits.length - box.shown, this.hitHeldExact)) : this.hitScroll;
           this.hitHeldOf = this.hits.length;
           this.dragOffset = this.hitHeldY;
         }
-        if (bar) this.scrollHits(Math.round(this.hitHeld + ((y - this.dragOffset) / (bar.track - bar.h)) * (this.hits.length - box.shown)));
+        if (bar) {
+          this.hitHeldExact = this.hitHeld + ((y - this.dragOffset) / (bar.track - bar.h)) * (this.hits.length - box.shown);
+          this.scrollHits(Math.round(this.hitHeldExact));
+        }
+        this.hitHeldTo = this.hitScroll;
         this.hitHeldY = y;
         this.hitTurn = 0;
         return;
@@ -3255,7 +3263,7 @@ export class App {
       if (kind === POINTER_DOWN && button === 0 && !second && onBar) {
         this.drag = 'hitBar';
         this.dragOffset = y;
-        this.hitHeld = this.hitScroll;
+        this.hitHeld = this.hitHeldExact = this.hitHeldTo = this.hitScroll;
         this.hitHeldOf = this.hits.length;
         this.hitHeldY = y;
         this.defining = null;   // the list is in use: it stays
@@ -3529,13 +3537,14 @@ export class App {
         // As far as the wheel turned, like the code: a touch of the trackpad is many small turns, a notch of a mouse one large one.
         if (this.hitTurn * dy < 0) this.hitTurn = 0;   // turned back: part of a row the other way is not to be undone first
         this.hitTurn += dy;
-        this.defining = null;   // the list is in use: it stays
         const rows = Math.trunc(this.hitTurn / this.paletteBox().rowH);
         this.hitTurn %= this.paletteBox().rowH;
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
         const to = this.hitScroll + rows;
         if ((to <= 0 && this.hitTurn < 0) || (to >= most && this.hitTurn > 0)) this.hitTurn = 0;   // past an end nothing is owed
+        const was = this.hitScroll;
         this.scrollHits(to);
+        if (this.hitScroll !== was) this.defining = null;   // the list is in use: it stays
       }
       return;
     }
