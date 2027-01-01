@@ -208,7 +208,7 @@ const PALETTE_ROWS = 12;
 
 interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
 
-type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
+type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'hitBar' | 'select' | 'page' | 'tab';
 
 /** True when a listed name is `q` after what it belongs to: Recv.q, Foo::q, Type#q. */
 function belongs(name: string, q: string): boolean {
@@ -316,6 +316,14 @@ export class App {
   private hitScroll = 0;
   /** How far the wheel has turned over the list beyond the last whole row, in pixels. */
   private hitTurn = 0;
+  /** The row the list showed from when its bar was taken in hand. */
+  private hitHeld = 0;
+  /** How long the list was then, and where the pointer last was with the bar in hand. */
+  private hitHeldOf = 0;
+  private hitHeldY = 0;
+  /** Where the bar in hand last put the list: the row it showed from, and that place before rounding to a row. */
+  private hitHeldTo = 0;
+  private hitHeldExact = 0;
   private index: ProjectFiles | null = null;
   /** How many files of the index the search has read. */
   private scanned = 0;
@@ -1759,6 +1767,7 @@ export class App {
     if (!this.palette) return;
     if (this.inPlace() && !keep) this.lineBack();
     this.palette = null;
+    if (this.drag === 'hitBar') this.drag = null;
     this.named = [];
     this.defining = null;
     this.rehover();
@@ -1785,6 +1794,7 @@ export class App {
     const root = this.tree.root;
     if (!root) return;
     this.hoverFind = 0;   // a panel takes the pointer, which has not moved over this one yet
+    if (this.drag === 'hitBar') this.drag = null;   // the bar of another list is not this one's
     this.named = [];
     this.defining = null;
     if (mode === 'line' || mode === 'symbols') {
@@ -2441,11 +2451,25 @@ export class App {
 
   /** How far down the list the rows shown are. */
   private drawHitBar(b: Box & { inputH: number; rowH: number; pad: number; shown: number }): void {
-    if (this.hits.length <= b.shown || b.shown <= 0) return;
-    const track = b.shown * b.rowH;
+    const bar = this.hitBar(b);
+    if (bar) this.over.rect(bar.x, bar.y, bar.w, bar.h, C.hover, this.drag === 'hitBar' ? 0.5 : 0.3, this.px(2));
+  }
+
+  /** The bar at the side of a list that does not fit; `top` and `track` are where it runs. */
+  private hitBar(b: Box & { inputH: number; rowH: number; pad: number; shown: number }): (Box & { top: number; track: number }) | null {
+    if (this.hits.length <= b.shown || b.shown <= 0) return null;
+    const track = b.shown * b.rowH, top = b.y + b.inputH + b.pad;
     const bh = Math.max(this.px(20), Math.round((track * b.shown) / this.hits.length));
-    const by = b.y + b.inputH + b.pad + Math.round(((track - bh) * this.hitScroll) / (this.hits.length - b.shown));
-    this.over.rect(b.x + b.w - this.px(5), by, this.px(3), bh, C.hover, 0.3, this.px(2));
+    const by = top + Math.round(((track - bh) * this.hitScroll) / (this.hits.length - b.shown));
+    return { x: b.x + b.w - this.px(5), y: by, w: this.px(3), h: bh, top, track };
+  }
+
+  /** Show the list from a row on; the row chosen stays in sight, and the file shows what is chosen. */
+  private scrollHits(to: number): void {
+    this.hitScroll = Math.max(0, Math.min(Math.max(0, this.hits.length - PALETTE_ROWS), to));
+    const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
+    if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
+    this.hitPick = pick;
   }
 
   /** Go to a row of the palette: the file, and for a search hit the line, with the word marked as find marks it. */
@@ -3188,6 +3212,7 @@ export class App {
       return;
     }
 
+    if (this.drag === 'hitBar' && (!this.palette || this.palette === 'line')) this.drag = null;   // its list is gone
     if (kind === POINTER_UP) {
       if (button !== 0 && this.drag) return;   // another button's release: what the main one holds stays held
       this.dropTab();
@@ -3212,6 +3237,43 @@ export class App {
     }
 
     if (this.palette) {
+      const box = this.paletteBox();
+      const bar = this.palette === 'line' ? null : this.hitBar(box);
+      if (kind === POINTER_MOVE && this.drag === 'hitBar') {
+        // The bar is in hand: the list goes as far from where it was taken as the pointer has, whatever it passes over
+        // and however the list has grown since.
+        if (this.hits.length !== this.hitHeldOf || this.hitScroll !== this.hitHeldTo) {
+          // The list is another length, or something else moved it: the bar is taken anew where the pointer last was, and
+          // the list does not leap. Part of a row already gone is kept, or a slow pull over a list that grows would go nowhere.
+          this.hitHeld = this.hitScroll === this.hitHeldTo ? Math.max(0, Math.min(this.hits.length - box.shown, this.hitHeldExact)) : this.hitScroll;
+          this.hitHeldOf = this.hits.length;
+          this.dragOffset = this.hitHeldY;
+        }
+        if (bar) {
+          this.hitHeldExact = this.hitHeld + ((y - this.dragOffset) / (bar.track - bar.h)) * (this.hits.length - box.shown);
+          this.scrollHits(Math.round(this.hitHeldExact));
+        }
+        this.hitHeldTo = this.hitScroll;
+        this.hitHeldY = y;
+        this.hitTurn = 0;
+        return;
+      }
+      // Beside the bar too, as far as the rows go and no further.
+      const onBar = !!bar && this.inRect(bar, x, y, this.px(4)) && x < box.x + box.w && y >= bar.top && y < bar.top + bar.track;
+      if (kind === POINTER_DOWN && button === 0 && !second && onBar) {
+        this.drag = 'hitBar';
+        this.dragOffset = y;
+        this.hitHeld = this.hitHeldExact = this.hitHeldTo = this.hitScroll;
+        this.hitHeldOf = this.hits.length;
+        this.hitHeldY = y;
+        this.defining = null;   // the list is in use: it stays
+        return;
+      }
+      if (kind === POINTER_MOVE && onBar) {
+        this.hoverFind = 0;
+        this.host.setCursor(0);   // a press here takes no row
+        return;
+      }
       const at = this.palette === 'line' ? -1 : this.hitAt(x, y);
       const choice = this.palette !== 'search' ? 0 : this.inRect(this.findChoice(1), x, y) ? 1 : this.inRect(this.findChoice(2), x, y) ? 2 : 0;
       if (kind === POINTER_MOVE) {
@@ -3480,11 +3542,9 @@ export class App {
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
         const to = this.hitScroll + rows;
         if ((to <= 0 && this.hitTurn < 0) || (to >= most && this.hitTurn > 0)) this.hitTurn = 0;   // past an end nothing is owed
-        this.hitScroll = Math.max(0, Math.min(most, to));
-        const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
-        // The row chosen is always in sight, and the file shows what is chosen.
-        if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
-        this.hitPick = pick;
+        const was = this.hitScroll;
+        this.scrollHits(to);
+        if (this.hitScroll !== was) this.defining = null;   // the list is in use: it stays
       }
       return;
     }
