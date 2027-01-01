@@ -2301,9 +2301,11 @@ export class App {
         const nameEnd = L.text(FONT_CODE, hit.path, x + this.px(36), cy, C.bright, 1, whereX - this.px(16));
         if (hit.text) L.text(FONT_CODE, hit.text, nameEnd + this.px(12), cy, C.faint, 1, whereX - this.px(16));
         const uy = this.uiTop(y, b.rowH, FONT_UI);
-        // The line follows where the name ended. A name too long is cut: a run stops after the character that
-        // passes its limit, which is short of the line's place by more than any character is wide.
-        if (fits || right - lineW - this.px(20) >= whereX) L.text(FONT_UI, lineText, L.text(FONT_UI, base, whereX, uy, C.dim, 1, fits ? right : right - lineW - this.px(20)), uy, C.dim, 1, right);
+        // The line follows where the name ended. A name too long is cut where the line still has its place.
+        if (fits || right - lineW >= whereX) {
+          L.text(FONT_UI, base, whereX, uy, C.dim, 1, fits ? right : right - lineW);
+          L.text(FONT_UI, lineText, L.ended, uy, C.dim, 1, right);
+        }
         continue;
       }
       const slash = hit.path.lastIndexOf('/');
