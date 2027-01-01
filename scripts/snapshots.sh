@@ -45,6 +45,8 @@ shot names-taken "$ROOT" --do command=30 --do type=wordGoesOn --do wait=80 --do 
 shot light-names "$ROOT" --do look=light --do command=30 --do type=outline --do wait=80
 shot define "$ROOT/src/app.ts" --do cmdclick=885,841 --do wait=80
 shot define-list "$ROOT/src/app.ts" --do cmdclick=2215,561 --do wait=80
+shot define-value "$ROOT/scripts/sample-define.ts" --do cmdclick=1169,441 --do wait=80
+shot define-member "$ROOT/scripts/sample-define.ts" --do cmdclick=1060,441 --do wait=80
 shot symbols "$ROOT/src/app.ts" --do wheel=0,9000 --do command=27
 shot symbols-typed "$ROOT/src/app.ts" --do command=27 --do type=draw --do key=ArrowDown
 shot light-symbols "$ROOT/src/files.ts" --do look=light --do command=27 --do key=ArrowDown --do key=ArrowDown

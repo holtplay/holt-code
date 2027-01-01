@@ -292,9 +292,11 @@ export class App {
    */
   private palette: null | 'files' | 'search' | 'line' | 'symbols' | 'names' = null;
   /** Where a name was asked after, while the project is read for the place that declares it. */
-  private defining: { path: string; line: number } | null = null;
+  private defining: { path: string; line: number; member: boolean } | null = null;
   /** The press that asked: what follows it as the second of two presses is no press of its own. */
   private definePress = 0;
+  /** Where the files read so far give the name asked after a value, as a constant or a variable. */
+  private given: Named[] = [];
   /** What the file shown declares, listed when the panel for it opened. */
   private syms: Sym[] = [];
   private query = '';
@@ -2020,7 +2022,7 @@ export class App {
     }
     if (this.palette === 'names') {
       while (this.naming() && this.namedFiles < index.files.length && Date.now() < deadline) {
-        declared(index.root, index.files[this.namedFiles], this.namedFiles, this.named);
+        declared(index.root, index.files[this.namedFiles], this.namedFiles, this.named, this.defining ? this.query : '', this.given);
         this.namedFiles++;
       }
       // The list fills in while the project is being read, a few times a second and once at the end.
@@ -2049,17 +2051,31 @@ export class App {
     return text.slice(a, b);
   }
 
+  /** True when the name a character is part of is reached through something else: a.name, a->name, a::name. */
+  private afterDot(line: number, col: number): boolean {
+    const text = this.doc ? this.doc.lines[line] : undefined;
+    if (text === undefined || col < 0 || col >= text.length) return false;
+    let a = col;
+    while (a > 0 && isWordCode(text.charCodeAt(a - 1))) a--;
+    const c = a > 0 ? text.charCodeAt(a - 1) : 0;
+    if (c === 46) return text.charCodeAt(a - 2) !== 46;   // a.name, but not ...name or 0..name
+    return c === 64 || (c === 62 && text.charCodeAt(a - 2) === 45) || (c === 58 && text.charCodeAt(a - 2) === 58);   // @name, a->name, a::name
+  }
+
   /**
    * Go to where the project declares a name that stands on `line` of the file shown. The project is read as for the
    * list of its names, and the list is what is left open when the name is declared in several places or in none.
    */
-  private define(name: string, line: number): void {
+  private define(name: string, line: number, member = false): void {
     const doc = this.doc;
+    // In a shell script the sign of a value is no part of the name: $name is name.
+    if (doc && doc.language.name === 'Shell') name = name.replace(/^\$+/, '');
     if (!name || !doc || !this.tree.root) return;
     if (this.palette) this.closePalette();
     this.openPalette('names', name);
     if (this.palette !== 'names') return;
-    this.defining = { path: doc.path, line };
+    this.defining = { path: doc.path, line, member };
+    this.given = [];
     // A small project is read before the next frame is drawn: the list then never shows for a name declared once.
     const until = Date.now() + 60;
     while (this.defining && Date.now() < until) this.work();
@@ -2071,18 +2087,65 @@ export class App {
     this.defining = null;
     if (!from || !index || !root) return;
     // Read only in part, the project may declare the name again where it was not read: the list says what was found.
-    if (this.namedFiles < index.files.length) return;
+    if (this.namedFiles < index.files.length) { this.given = []; return; }
     const q = this.query;
     // The places that declare the name as it is written; failing any, those that list it after what it belongs to
     // (Recv.Name, Foo::bar).
-    let one: Named | null = null, count = 0, here = false;
+    let one: Named | null = null, count = 0, here = false, beside = false;
     for (let pass = 0; pass < 2 && count === 0 && !here; pass++) {
       for (let i = 0; i < this.named.length; i++) {
         const s = this.named[i];
         if (pass === 0 ? s.name !== q : !belongs(s.name, q)) continue;
-        if (s.line === from.line && root.path + '/' + index.files[s.file] === from.path) here = true;
+        const same = root.path + '/' + index.files[s.file] === from.path;
+        if (same) beside = true;   // the file asked in declares a function or a type of that name
+        if (same && s.line === from.line) here = true;
         else { one = s; count++; }
       }
+    }
+    // A constant, a variable, a member of a class or what a function takes: the lines that give the name a value.
+    // Reached through a dot it is a member, when any is; alone, it is not one, when any is not.
+    const given = this.given, inFile: Named[] = [], others: Named[] = [];
+    this.given = [];
+    let asked: Named | null = null;
+    for (let i = 0; i < given.length; i++) {
+      const s = given[i];
+      if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
+      else if (s.line === from.line) asked = s;
+      else inFile.push(s);
+    }
+    const fit = (list: Named[]): Named[] => list.filter((s) => !!s.member === from.member);
+    // The nearest line above the one asked from; failing one, and when `below` allows, the first below.
+    const nearest = (list: Named[], below: boolean): Named | null => {
+      let near: Named | null = null;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (s.line > from.line && !below) continue;
+        if (!near || (s.line < from.line ? near.line > from.line || s.line > near.line : near.line > from.line && s.line < near.line)) near = s;
+      }
+      return near;
+    };
+    // The line asked from declares the name itself, as the kind of thing that was pressed (in `const n = this.n`
+    // the line declares the variable, and a press on the member asks after something else).
+    const own = !!asked && !!asked.member === from.member;
+    if (!beside && !own) {
+      // Nothing of that name is declared as a function or a type in the file asked in: a variable of the file is
+      // nearer than a function of another file. A member may stand anywhere in its class; a variable stands above.
+      const v = nearest(fit(inFile), from.member);
+      if (v) { this.goTo(index.files[v.file], v.line); return; }
+    }
+    if (count === 0 && !here) {
+      // No function or type of that name anywhere. Asked where it is declared, nothing moves; else whatever the
+      // file gives that name, of either kind; else the one place of the project that does, or the list of them.
+      if (own) { this.closePalette(); return; }
+      const v = nearest(inFile, true);
+      if (v) { this.goTo(index.files[v.file], v.line); return; }
+      const all = fit(others), far = all.length > 0 ? all : others;
+      if (far.length === 1) this.goTo(index.files[far[0].file], far[0].line);
+      else if (far.length > 1) {
+        for (let i = 0; i < far.length; i++) this.named.push(far[i]);
+        this.rankNames();
+      } else if (asked) this.closePalette();   // the line declares it, as the other kind, and nothing else does
+      return;
     }
     if (count === 1 && one) this.goTo(index.files[one.file], one.line);
     else if (count === 0 && here) this.closePalette();   // it was asked of the one place that declares it
@@ -3189,7 +3252,7 @@ export class App {
       const on = this.posAt(x, y, true).col;   // the character under the pointer, which is what a press is on
       this.dropPair();
       if (button === 0 && clicks === 1 && !second && (mods & MOD_CMD) !== 0 && on >= 0 && this.nameAt(p.line, on)) {
-        this.define(this.nameAt(p.line, on), p.line);
+        this.define(this.nameAt(p.line, on), p.line, this.afterDot(p.line, on));
         this.definePress = Date.now();
         return;
       }
@@ -3427,7 +3490,7 @@ export class App {
       if (!doc || !doc.isText || this.previewing || !at) return;
       const sel = this.selection();
       const name = sel ? this.wordSelected(sel) : this.nameAt(at.line, at.col) || this.nameAt(at.line, at.col - 1);
-      this.define(name, sel ? sel[0].line : at.line);
+      this.define(name, sel ? sel[0].line : at.line, this.afterDot(sel ? sel[0].line : at.line, sel ? sel[0].col : this.nameAt(at.line, at.col) ? at.col : at.col - 1));
       return;
     }
     if ((id === CMD_FIND_CASE || id === CMD_FIND_WORD) && this.palette === 'search') {
