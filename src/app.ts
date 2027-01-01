@@ -439,6 +439,7 @@ export class App {
     this.h = h;
     if (ratio !== 1) {
       this.s = scale;
+      this.hitTurn *= ratio;
       this.sideW = Math.round(this.sideW * ratio);
       this.scrollX = Math.round(this.scrollX * ratio);
       if (!this.doc || !this.doc.isText) this.scrollY = Math.round(this.scrollY * ratio);   // text is kept on its line by layout()
@@ -2314,6 +2315,7 @@ export class App {
   }
 
   private keepHitInView(): void {
+    this.hitTurn = 0;   // the list was moved by something other than the wheel
     const most = Math.max(0, this.hits.length - PALETTE_ROWS);
     if (this.hitPick < this.hitScroll) this.hitScroll = this.hitPick;
     else if (this.hitPick >= this.hitScroll + PALETTE_ROWS) this.hitScroll = this.hitPick - PALETTE_ROWS + 1;
@@ -3469,11 +3471,12 @@ export class App {
       return;
     }
     if (this.palette) {
-      if (this.hitAt(x, y) >= 0 && dy !== 0) {
+      if (this.hitAt(x, y) >= 0 && dy !== 0 && Number.isFinite(dy)) {
         // As far as the wheel turned, like the code: a touch of the trackpad is many small turns, a notch of a mouse one large one.
+        if (this.hitTurn * dy < 0) this.hitTurn = 0;   // turned back: part of a row the other way is not to be undone first
         this.hitTurn += dy;
         const rows = Math.trunc(this.hitTurn / this.paletteBox().rowH);
-        this.hitTurn -= rows * this.paletteBox().rowH;
+        this.hitTurn %= this.paletteBox().rowH;
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
         const to = this.hitScroll + rows;
         if ((to <= 0 && this.hitTurn < 0) || (to >= most && this.hitTurn > 0)) this.hitTurn = 0;   // past an end nothing is owed
