@@ -552,6 +552,11 @@ function isLabel(s: string, from: number): boolean {
   return s.charCodeAt(k) === 58 && s.charCodeAt(k + 1) !== 58 && skipSpace(s, k + 1) >= s.length;
 }
 
+/** A line that ends by opening what the lines after it are in. */
+const OPENS = /(?:[{(\[:]|=>|\bdo|\bthen|\bfunction\s*\([^()]*\)|\|[^|]*\|)\s*$/;
+/** A line that starts another side of a choice: what it holds stands for what the side before it holds. */
+const CHOICE = /^(?:\{\s*$|\}?\s*(?:else|elif|elsif|elseif|except|catch|finally|rescue|ensure|when|case|default)\b)/;
+
 function declarations(lines: string[], lang: Language, sp: Spec, header: boolean): Sym[] {
   const code = mask(lines, lang, true);
   const out: Sym[] = [];
@@ -585,8 +590,9 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     if (from >= s.length) continue;
     const c = s.charCodeAt(from);
     if (sp.brace && (c === 35 || isLabel(s, from))) continue;   // #if, public: and out: stand at the margin wherever they are
-    // What held that function ended: the next of its name is another, unless this is only the other side of a choice.
-    if (lastCall >= 0 && indent < lastCallIndent && !/^(?:[{}]\s*$|\}?\s*(?:else|elif|elsif|elseif|except|catch|finally)\b)/.test(s.slice(from))) lastCall = -1;
+    // A line less deep that opens something else ends what held that function: the next of its name is another. A line
+    // that opens nothing (the end of a text over several lines, a closing bracket) or the other side of a choice does not.
+    if (lastCall >= 0 && indent < lastCallIndent && OPENS.test(s) && !CHOICE.test(s.slice(from))) lastCall = -1;
     // A line no deeper than a declaration ends it, unless it only closes or opens a bracket of that declaration.
     const bracket = c === 123 || c === 125 || c === 41 || c === 93 || c === 62;
     while (open.length > 0 && (open[open.length - 1].indent > indent || (open[open.length - 1].indent === indent && !bracket))) open.pop();
