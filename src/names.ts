@@ -560,6 +560,107 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
   return took > 0 ? took : lambda(lang, typed, joined, before, after, name) > 0 ? 3 : 0;   // 3: of a function inside another
 }
 
+/** True when the quotes before `at` are closed, each kind: what stands there is not in a string. */
+function even(line: string, at: number): boolean {
+  let one = 0, two = 0;
+  for (let i = 0; i < at; i++) {
+    const c = line.charCodeAt(i);
+    if (c === 34) two++;
+    else if (c === 39) one++;
+  }
+  return (one & 1) === 0 && (two & 1) === 0;
+}
+
+/** Languages with a list of names written as `enum Name { … }`. */
+const LISTS = new Set(['TypeScript', 'Rust', 'Java / Kotlin', 'Swift', 'C#', 'C / C++', 'PHP']);
+/** How far the reading of such a list has come: outside one (0), past its head (1) or among its names (2). */
+interface Listing {
+  on: number;
+  depth: number;
+  /** The next word is a name of the list. */
+  fresh: boolean;
+  /** Swift, PHP: a `case` has been read and its names go on. */
+  run: boolean;
+  /** A `;` has ended the names: what follows are the functions of the list. */
+  over: boolean;
+  /** 1 when the names are reached through the name of the list. */
+  kind: number;
+  colon: boolean;
+  lines: number;
+}
+const HEAD_LINES = 6;
+
+/**
+ * Read one line (strings and comments blanked) for the names an enum lists, keeping in `st` where the reading
+ * stands. Returns 0 when `name` is not one of them on this line, else 1, or 2 for a name reached through the list's.
+ */
+function listed(code: string, L: string, st: Listing, name: string): number {
+  const cased = L === 'Swift' || L === 'PHP', c = L === 'C / C++', strict = c || L === 'C#';
+  const n = code.length;
+  let found = 0, i = 0, last = 0;
+  if (st.on === 1 && ++st.lines > HEAD_LINES) st.on = 0;
+  while (i < n) {
+    const ch = code.charCodeAt(i);
+    if (ch <= 32) { i++; continue; }
+    if (isWord(ch)) {
+      let j = i + 1;
+      while (j < n && isWord(code.charCodeAt(j))) j++;
+      const prev = i > 0 ? code.charCodeAt(i - 1) : 0;
+      if (st.on === 0) {
+        if (j - i === 4 && code.startsWith('enum', i) && prev !== 46 && prev !== 36 && prev !== 64 && prev !== 35) {
+          // enum Name, enum class Name; in C the list may have no name
+          let k = j, scoped = false, named = false;
+          for (let word = 0; word < 2; word++) {
+            let a = k;
+            while (a < n && code.charCodeAt(a) <= 32) a++;
+            let b = a;
+            while (b < n && isWord(code.charCodeAt(b))) b++;
+            if (b === a) break;
+            const w = code.slice(a, b);
+            if (word === 0 && (w === 'class' || w === 'struct')) { scoped = true; k = b; continue; }
+            named = true; k = b;
+            break;
+          }
+          if (named || c) {
+            st.on = 1; st.depth = 0; st.colon = false; st.lines = 0; st.kind = c && !scoped ? 0 : 1;
+            j = k;
+          }
+        }
+      } else if (st.on === 1) {
+        if (strict && !st.colon && st.depth === 0) st.on = 0;   // enum Color next(void), enum Color c
+      } else if (st.depth === 0 && !st.over && prev !== 64 && prev !== 35) {
+        if (cased && j - i === 4 && code.startsWith('case', i)) st.run = st.fresh = true;
+        else if (cased && j - i === 8 && code.startsWith('indirect', i)) { /* indirect case */ }
+        else if (st.fresh) {
+          if (j - i === name.length && code.startsWith(name, i)) found = st.kind + 1;
+          st.fresh = false;
+        }
+      }
+      i = j; last = 97;
+      continue;
+    }
+    if (st.on === 1) {
+      if (ch === 123) {
+        if (st.depth === 0) { st.on = 2; st.fresh = !cased; st.run = false; st.over = false; }
+        else st.on = 0;
+      } else if (ch === 40) { if (strict) st.on = 0; else st.depth++; }
+      else if (ch === 91 || ch === 60) st.depth++;
+      else if (ch === 41 || ch === 93 || ch === 62) { if (st.depth > 0) st.depth--; else st.on = 0; }
+      else if ((ch === 59 || ch === 61) && st.depth === 0) st.on = 0;   // enum Color c; enum Color c = Red
+      else if (ch === 58) st.colon = true;
+    } else if (st.on === 2) {
+      if (ch === 40 || ch === 91 || ch === 123) st.depth++;
+      else if (ch === 41 || ch === 93) { if (st.depth > 0) st.depth--; }
+      else if (ch === 125) { if (st.depth === 0) st.on = 0; else st.depth--; }
+      else if (st.depth === 0 && ch === 44) st.fresh = cased ? st.run : !st.over;
+      else if (st.depth === 0 && ch === 59) { if (cased) st.run = st.fresh = false; else { st.over = true; st.fresh = false; } }
+    }
+    last = ch; i++;
+  }
+  if (st.on === 2 && cased && st.depth === 0 && last !== 44) st.run = st.fresh = false;   // a case ends with its line
+  return found;
+}
+
 /**
  * The lines (from 0) of a file on which `name` is declared as a constant, a variable, a member that holds a value or
  * something a function takes, each followed by 1 for a member of a class and 0 for the rest.
@@ -574,6 +675,9 @@ export function assigned(lines: string[], lang: Language, name: string): number[
   let valued = false;   // a first value has been seen in this function: the later ones only change it
   let through = false;   // and one given through self in this class
   const seen: Wrap = { lines: [], left: -1 };
+  const lists = LISTS.has(L);
+  let remark = false;
+  const list: Listing = { on: 0, depth: 0, fresh: false, run: false, over: false, kind: 0, colon: false, lines: 0 };
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
     if (go) {
@@ -582,6 +686,18 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     }
     if (byValue && valued && (HEADER.test(raw) || /^\s*[\w.:-]+\s*\(\)\s*\{/.test(raw))) valued = false;   // another function starts
     if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
+    if (lists && (list.on !== 0 || raw.indexOf('enum') >= 0)) {
+      const s = raw.trimStart();
+      if (remark) {   // inside a comment of several lines that stands in the list
+        if (raw.indexOf('*/') >= 0) remark = false;
+        continue;
+      }
+      let kind = 0;
+      if (!(s.startsWith('*') || s.startsWith('/*') || (L === 'C / C++' && s.startsWith('#')))) kind = listed(blank(raw, lang), L, list, name);
+      const open = raw.lastIndexOf('/*');
+      if (list.on !== 0 && open >= 0 && raw.indexOf('*/', open) < 0 && even(raw, open)) remark = true;   // A, /* a comment that goes on
+      if (kind > 0) { out.push(i, kind - 1); continue; }
+    }
     if (raw.indexOf(name) < 0) continue;
     const start = raw.trimStart();
     if (lang.block.length > 0 ? start.startsWith('*') || start.startsWith('/*') : start.startsWith('* ')) continue;   // the inside of a comment of several lines
