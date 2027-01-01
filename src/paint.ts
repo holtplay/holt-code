@@ -294,8 +294,8 @@ export class Layer {
 
   /**
    * A run of text. Nothing is drawn past maxX: a glyph that would end beyond it is left out, with all after it.
-   * With `mark`, text that is cut ends in … (which takes the place of as many glyphs as it needs), so that a name
-   * is never taken for a shorter one. Returns the pen's final x; cut text returns no less than maxX, so that what
+   * With `mark`, text that is cut ends in … (which takes the place of as many glyphs as it needs, of all of them
+   * when there is room for no more), so that a name is never taken for a shorter one, nor for none. Returns the pen's final x; cut text returns no less than maxX, so that what
    * is drawn after it with the same limit draws nothing (`ended` is where the glyphs stopped).
    */
   text(font: number, s: string, x: number, y: number, color: number, alpha = 1, maxX = Infinity, mark = false): number {
@@ -310,7 +310,7 @@ export class Layer {
       }
       if (cp < 32) continue;
       if (pen + this.atlas.get(font, cp).advance + dots > maxX) {
-        if (dots > 0 && pen > x && pen + dots <= maxX) pen += this.glyph(font, 0x2026, pen, y, color, alpha);
+        if (dots > 0 && pen + dots <= maxX) pen += this.glyph(font, 0x2026, pen, y, color, alpha);
         this.ended = pen;
         return Math.max(pen, maxX);
       }

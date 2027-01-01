@@ -3049,10 +3049,23 @@ export class App {
     }
     const limit = (eye ? eye.x : finding ? this.findField().x : this.w) - this.px(16);
     let x = x0 + this.px(16);
+    // A part is followed by its › only with room after it for the next part, were it cut to its …: what the bar
+    // has no room for always leaves a … behind, and never a › that leads nowhere.
+    const dots = this.atlas.get(FONT_UI, 0x2026).advance, sepW = B.measure(FONT_UI, '  ›  ');
     for (let i = 0; i < parts.length; i++) {
-      const lastPart = i === parts.length - 1;
-      x = B.text(FONT_UI, parts[i], x, ty, lastPart ? C.bright : C.dim, 1, limit, true);
-      if (!lastPart) x = B.text(FONT_UI, '  ›  ', x, ty, C.faint, 1, limit);
+      if (i === parts.length - 1) {
+        B.text(FONT_UI, parts[i], x, ty, C.bright, 1, limit, true);
+        break;
+      }
+      const w = B.measure(FONT_UI, parts[i]);
+      if (x + w + sepW + dots > limit) {
+        // Whole, with a … for what follows it; or, with no room for that, cut to a … of its own.
+        if (x + w + dots <= limit) B.text(FONT_UI, '…', B.text(FONT_UI, parts[i], x, ty, C.dim), ty, C.faint);
+        else B.text(FONT_UI, parts[i], x, ty, C.dim, 1, Math.min(limit, x + w - 1), true);
+        break;
+      }
+      x = B.text(FONT_UI, parts[i], x, ty, C.dim);
+      x = B.text(FONT_UI, '  ›  ', x, ty, C.faint);
     }
 
     if (finding) {
