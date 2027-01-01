@@ -1934,7 +1934,7 @@ export class App {
       if (score >= 0) scored.push({ at: i, score: s.name === this.query ? score + 0.5 : s.name.endsWith('.' + this.query) ? score + 0.055 : score });
     }
     scored.sort((a, b) => b.score - a.score || a.at - b.at);
-    // Every one of them: only the rows in sight are drawn, and a name far down is reached by scrolling.
+    // Every one of them: only the rows in sight are drawn.
     for (let i = 0; i < scored.length; i++) {
       const s = named[scored[i].at];
       this.hits.push({ path: s.name, line: s.line, col: 0, text: s.inside, at: s.file });
@@ -3442,9 +3442,11 @@ export class App {
     if (this.palette === 'line') this.lineKey(name);
     else if (name === 'Escape') this.closePalette();
     else if (name === 'Enter') this.take(this.hitPick);
-    else if (name === 'ArrowDown' || name === 'ArrowUp') {
+    else if (name === 'ArrowDown' || name === 'ArrowUp' || name === 'PageDown' || name === 'PageUp' || name === 'Home' || name === 'End') {
       this.defining = null;   // the list is in use: it stays
-      this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + (name === 'ArrowDown' ? 1 : -1)));
+      // A row, as many rows as are in sight, or all the way: a long list is not gone down one row at a time.
+      const by = name === 'ArrowDown' ? 1 : name === 'ArrowUp' ? -1 : name === 'PageDown' ? PALETTE_ROWS : name === 'PageUp' ? -PALETTE_ROWS : name === 'End' ? this.hits.length : -this.hits.length;
+      this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + by));
       this.keepHitInView();
       if (this.palette === 'symbols' && this.hits[this.hitPick]) this.showLine(this.hits[this.hitPick].line + 1);
     } else {
