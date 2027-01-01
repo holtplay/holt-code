@@ -205,7 +205,7 @@ const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const HITS_NEAR = 100;   // this near the end of what was found, the search reads on
 const HITS_ALL = 100000;   // and to the end, no more than this
-const HITS_A_FILE = 20;
+const HITS_A_FILE = 1000;
 const NAMES_MAX = 300000;
 const PALETTE_ROWS = 12;
 
