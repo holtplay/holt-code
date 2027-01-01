@@ -71,10 +71,11 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
     // Asked where a name is declared, such a line is found as a function given to the name, which counts after
     // every declaration. In the list of the project's names it stands with the rest.
     if (s.arrow && want) continue;
-    // What such a function holds is its own: a name another file declares or exports comes before it. It is kept
-    // with the lines that give the name a value, which are weighed one kind after another.
+    // What a function given to `module.exports` holds is its own: it is gone to only when nothing else is found.
+    // It is kept with the lines that give the name a value, which are weighed one kind after another.
     if (s.held && want) {
-      if (s.name === want || s.name.endsWith('.' + want)) given.push({ name: s.name, lower: s.name.toLowerCase(), inside: s.parent >= 0 ? syms[s.parent].name : '', file, line: s.line, held: true });
+      const at = s.name.length - want.length, c = at > 0 ? s.name.charCodeAt(at - 1) : 0;
+      if (s.name === want || (s.name.endsWith(want) && (c === 46 || c === 58 || c === 35))) given.push({ name: s.name, lower: s.name.toLowerCase(), inside: s.parent >= 0 ? syms[s.parent].name : '', file, line: s.line, held: true });
       continue;
     }
     out.push({ name: s.name, lower: s.name.toLowerCase().replace(/\//g, ' '), inside: s.parent >= 0 ? syms[s.parent].name : '', file, line: s.line });

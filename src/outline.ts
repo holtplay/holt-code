@@ -15,8 +15,8 @@ export interface Sym {
   /** An arrow given to a name with a dot in it (exports.name = () => …), not a declaration written out. */
   arrow?: boolean;
   /**
-   * Inside a function given to `module.exports`, or an arrow given to a dotted name, at the margin. It is listed, but
-   * it belongs to that function: going to a name takes it within its file, and from another file last of all.
+   * Inside a function given to `module.exports` at the margin: listed in its file, but it belongs to that function.
+   * Going to a name takes it only when nothing else has the name.
    */
   held?: boolean;
 }
@@ -125,7 +125,7 @@ interface Found {
   name: string;
   kind: number;
   arrow?: boolean;
-  /** What it holds is `held`. */
+  /** A function written out and given to `module.exports` at the margin. */
   whole?: boolean;
 }
 
@@ -299,7 +299,7 @@ function assigned(s: string, at: number, lang: Language, bare: boolean): Found |
   // a stand-in put in place for a while. What such an arrow holds stays listed, under it: it may be the whole file.
   const path = name.includes('.');
   if (bare && !path || path && at > 0) return null;
-  const found: Found = path ? { col: at, name, kind: GROUP, arrow: true, whole: true } : { col: at, name, kind: CALL };
+  const found: Found = path ? { col: at, name, kind: GROUP, arrow: true } : { col: at, name, kind: CALL };
   if (rest.charCodeAt(0) === 60) rest = rest.slice(groupEnd(rest, 0)).trim();
   if (rest.charCodeAt(0) === 40) {
     const close = groupEnd(rest, 0);

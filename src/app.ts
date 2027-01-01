@@ -2126,12 +2126,6 @@ export class App {
     // Read only in part, the project may declare the name again where it was not read: the list says what was found.
     if (this.namedFiles < index.files.length) { this.given = []; return; }
     const q = this.query;
-    // What a function given to a module's name holds is its own. In the file asked in it is declared like anything
-    // else of that file; in another file it is looked at late (below).
-    for (let i = 0; i < this.given.length; i++) {
-      const s = this.given[i];
-      if (s.held && root.path + '/' + index.files[s.file] === from.path) this.named.push(s);
-    }
     // The places that declare the name as it is written; failing any, those that list it after what it belongs to
     // (Recv.Name, Foo::bar).
     let one: Named | null = null, count = 0, here = false, beside = false;
@@ -2152,15 +2146,17 @@ export class App {
     // A function given to a name through a dot (mod.name = function) is kept apart: it counts only when the name
     // is declared nowhere, since it may as well be something put in the place of what is declared elsewhere.
     const handedHere: Named[] = [], handedFar: Named[] = [], ownHere: Named[] = [], ownFar: Named[] = [], fieldHere: Named[] = [], fieldFar: Named[] = [];
-    const heldFar: Named[] = [];
-    let asked: Named | null = null, askedHanded = false, askedOwn = false, askedField = false, mine: Named | null = null, at = -1;
+    const heldHere: Named[] = [], heldFar: Named[] = [];
+    let asked: Named | null = null, askedHanded = false, askedOwn = false, askedField = false, askedHeld = false, mine: Named | null = null, at = -1;
     const lines = this.doc && this.doc.path === from.path ? this.doc.lines : null, lang = lines && this.doc ? this.doc.language : null;
     for (let i = 0; i < given.length; i++) {
       const s = given[i];
       const same = root.path + '/' + index.files[s.file] === from.path;
       if (s.held) {
-        // In another file: after what any file declares or gives a function to, before members that are only written.
-        if (!same) heldFar.push(s);
+        // Declared inside a function given to module.exports: looked at when everything else has found nothing.
+        if (same && s.line === from.line) askedHeld = true;
+        else if (same && s.name === q) heldHere.push(s);
+        else heldFar.push(s);
         continue;
       }
       if (s.own && !from.member) continue;   // this.name = … says nothing of a name that stands alone
@@ -2211,14 +2207,7 @@ export class App {
     if (count === 0 && !here) {
       // No function or type of that name anywhere. Asked where it is declared, nothing moves; else whatever the
       // file gives that name, of either kind; else the one place of the project that does, or the list of them.
-      if (own) {   // unless a module's function of another file holds the name: the line may have taken it from there
-        if (heldFar.length === 1) this.goTo(index.files[heldFar[0].file], heldFar[0].line);
-        else if (heldFar.length > 1) {
-          for (let i = 0; i < heldFar.length; i++) this.named.push(heldFar[i]);
-          this.rankNames();
-        } else this.closePalette();
-        return;
-      }
+      if (own) { this.closePalette(); return; }
       const v = nearest(inFile, true);
       if (v) { this.goTo(index.files[v.file], v.line); return; }
       const all = fit(others), far = all.length > 0 ? all : others;
@@ -2226,24 +2215,14 @@ export class App {
       else if (far.length > 1) {
         for (let i = 0; i < far.length; i++) this.named.push(far[i]);
         this.rankNames();
-      } else {
+      } else if (asked) this.closePalette();   // the line declares it, as the other kind, and nothing else does
+      else if (askedHanded) this.closePalette();   // asked of a line that gives it: nothing moves
+      else {
         const h = nearest(handedHere, true), o = handedFar.length > 0 || askedOwn ? null : nearest(ownHere, true), f = nearest(fieldHere, true);
-        if (asked || askedHanded) {
-          // The line declares it as the other kind, or gives it: nothing moves, unless a module's function of another
-          // file holds the name.
-          if (heldFar.length === 1) this.goTo(index.files[heldFar[0].file], heldFar[0].line);
-          else if (heldFar.length > 1) {
-            for (let i = 0; i < heldFar.length; i++) this.named.push(heldFar[i]);
-            this.rankNames();
-          } else this.closePalette();
-        } else if (h) this.goTo(index.files[h.file], h.line);
+        if (h) this.goTo(index.files[h.file], h.line);
         else if (handedFar.length === 1) this.goTo(index.files[handedFar[0].file], handedFar[0].line);
         else if (handedFar.length > 1) {
           for (let i = 0; i < handedFar.length; i++) this.named.push(handedFar[i]);
-          this.rankNames();
-        } else if (heldFar.length === 1) this.goTo(index.files[heldFar[0].file], heldFar[0].line);   // what a module's function keeps to itself
-        else if (heldFar.length > 1) {
-          for (let i = 0; i < heldFar.length; i++) this.named.push(heldFar[i]);
           this.rankNames();
         } else if (askedOwn) this.closePalette();   // asked of the line that gives it first: nothing moves
         else if (o) this.goTo(index.files[o.file], o.line);
@@ -2257,15 +2236,21 @@ export class App {
         else if (fieldFar.length > 1) {
           for (let i = 0; i < fieldFar.length; i++) this.named.push(fieldFar[i]);
           this.rankNames();
+        } else {
+          // Nothing at all: what a function given to module.exports keeps to itself, of this file before another.
+          const k = nearest(heldHere, true);
+          if (askedHeld) this.closePalette();   // asked of the line that declares it
+          else if (k) this.goTo(index.files[k.file], k.line);
+          else if (heldFar.length === 1) this.goTo(index.files[heldFar[0].file], heldFar[0].line);
+          else if (heldFar.length > 1) {
+            for (let i = 0; i < heldFar.length; i++) this.named.push(heldFar[i]);
+            this.rankNames();
+          }
         }
       }
       return;
     }
     if (count === 1 && one) this.goTo(index.files[one.file], one.line);
-    else if (count > 1 && heldFar.length > 0) {   // the list that is left open has them as well
-      for (let i = 0; i < heldFar.length; i++) this.named.push(heldFar[i]);
-      this.rankNames();
-    }
     else if (count === 0 && here) this.closePalette();   // it was asked of the one place that declares it
   }
 
