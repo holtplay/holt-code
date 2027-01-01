@@ -23,6 +23,8 @@ export interface Named {
   handed?: boolean;
   /** Handed, and through `this`: the first value a class gives a member it does not declare. */
   own?: boolean;
+  /** A member written in its class with no word before it (JavaScript, TypeScript): never what a name alone means. */
+  field?: boolean;
 }
 
 const NAMES_MAX_BYTES = 1024 * 1024;
@@ -55,7 +57,7 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
   }
   if (want) {
     const at = assigned(lines, lang, want);
-    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] !== 0, handed: at[i + 1] >= 2, own: at[i + 1] === 3 });
+    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] !== 0, handed: at[i + 1] === 2 || at[i + 1] === 3, own: at[i + 1] === 3, field: at[i + 1] === 4 });
   }
   const syms = outline(lines, lang, name);
   for (let i = 0; i < syms.length; i++) {
@@ -574,19 +576,59 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
 /** A class starts on this line: class A {, = class {, => class extends B {, class A with its bracket below. Not a comment. */
 const CLASS = /^(?!\s*(?:\/\/|\*|\/\*))(?:.*[^\w$.])?class(?:\s+[\w$]+)?\s*(?:[{<]|extends\b|implements\b|$)/;
 
+/** How far a line is indented (a tab counts as four), or -1 for an empty one. */
+const indentOf = (s: string): number => { let k = 0, w = 0; while (k < s.length && (s.charCodeAt(k) === 32 || s.charCodeAt(k) === 9)) w += s.charCodeAt(k++) === 9 ? 4 : 1; return k === s.length ? -1 : w; };
+
+/** The line is the head of a class or an interface whose body opens on it (comments and strings set aside). */
+function heads(line: string, lang: Language): boolean {
+  if (line.indexOf('class') < 0 && line.indexOf('interface') < 0) return false;
+  const code = blank(line, lang).trimEnd();
+  if (code.charCodeAt(code.length - 1) !== 123) return false;
+  return CLASS.test(code) || /^\s*(?:export\s+|declare\s+|default\s+)*interface\s/.test(code);
+}
+
+/** What inClass() found last: lines of one body, one after the other, are answered from it. */
+interface Body { line: number; indent: number; head: number }
+
 /**
- * True when line `i` stands directly in the body of a class or an interface: the nearest line above that is indented
- * less is the head of one. Lines of a method are indented more than its head, so they answer to the method.
+ * The head of the class or interface in whose body line `i` directly stands, or -1: the nearest line above that is
+ * indented less is that head. Lines of a method are indented more than its head, so they answer to the method. A
+ * line that carries on the one above it (which ends in an operator or an opening bracket) is no member.
  */
-function inClass(lines: string[], i: number): boolean {
-  const indent = (s: string): number => { let k = 0; while (k < s.length && (s.charCodeAt(k) === 32 || s.charCodeAt(k) === 9)) k++; return k === s.length ? -1 : k; };
-  const own = indent(lines[i]);
+function inClass(lines: string[], lang: Language, i: number, last: Body): number {
+  const own = indentOf(lines[i]);
+  let first = true, head = -1;
   for (let j = i - 1, stop = Math.max(0, i - 4000); j >= stop; j--) {
-    const at = indent(lines[j]);
-    if (at < 0 || at >= own) continue;
-    return (lines[j].indexOf('class') >= 0 && CLASS.test(lines[j])) || /^\s*(?:export\s+|declare\s+|default\s+)*interface\s/.test(lines[j]);
+    const at = indentOf(lines[j]);
+    if (at < 0) continue;
+    if (at < own) { head = heads(lines[j], lang) ? j : -1; break; }
+    if (j === last.line && at === own) { head = last.head; break; }   // the same body as the line asked of before
+    if (first) {
+      const t = lines[j].trim(), c = t.charCodeAt(t.length - 1);
+      if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*') || t.endsWith('*/')) continue;   // a comment says nothing
+      first = false;
+      // + - * / % & | ^ = ? ( [ : the line asked of carries this one on, but the ones after it stand as they did
+      if (c === 43 || c === 45 || c === 42 || c === 47 || c === 37 || c === 38 || c === 124 || c === 94 || c === 61 || c === 63 || c === 40 || c === 91) return -1;
+    }
   }
-  return false;
+  last.line = i; last.indent = own; last.head = head;
+  return head;
+}
+
+/** The head of the nearest class around line `i`, however deep the line stands in it, or -1. */
+function classAround(lines: string[], lang: Language, i: number, last: Body): number {
+  const first = indentOf(lines[i]);
+  let own = first, head = -1;
+  for (let j = i - 1, stop = Math.max(0, i - 4000); j >= stop && own > 0; j--) {
+    const at = indentOf(lines[j]);
+    if (at < 0) continue;
+    if (j === last.line && own === first && at === first) { head = last.head; break; }   // the same body as the line asked of before
+    if (at >= own) continue;
+    if (heads(lines[j], lang)) { head = j; break; }
+    own = at;
+  }
+  last.line = i; last.indent = first; last.head = head;
+  return head;
 }
 
 function handed(ts: boolean, lead: string, after: string): boolean {
@@ -801,6 +843,9 @@ export function assigned(lines: string[], lang: Language, name: string): number[
   let group = false;   // Go: inside const ( … ) or var ( … )
   let valued = false;   // a first value has been seen in this function: the later ones only change it
   let through = false;   // and one given through self in this class
+  const fields: number[] = [];   // the heads of the classes that declare the name as a member
+  const body: Body = { line: -1, indent: -1, head: -1 };
+  const around: Body = { line: -1, indent: -1, head: -1 };
   const seen: Wrap = { lines: [], left: -1 };
   const lists = LISTS.has(L);
   let remark = false;
@@ -839,7 +884,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     const code = blank(raw, lang);
     const first = /^\s*([\w$]+)/.exec(code);
     const head = first ? first[1] : '';
-    let tried = 0, hand = false, mine = false, opener = false;
+    let tried = 0, hand = false, mine = false, opener = false, field = false;
     for (let at = code.indexOf(name); at >= 0 && tried < 8; at = code.indexOf(name, at + 1)) {
       const end = at + name.length;
       const php = L === 'PHP' && at > 0 && code.charCodeAt(at - 1) === 36;   // $name: the sign is not of the name
@@ -887,9 +932,13 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       }
       // A member written in the body of a class with no word before it: NAME = 1;  #NAME = 0;  NAME;  NAME?: T
       // (a function given to it is a method, and is found as one).
-      if (!is && ts && (lead.length === 0 || lead === '#') && /^\s/.test(raw) && (value ? !handed(true, 'a.', after) : after.length === 0 || after === ';' || /^[?!]?:\s/.test(after)) && inClass(lines, i)) {
-        is = member = true;
-        through = true;   // this.NAME = … further down in the class only changes it
+      if (!is && ts && (lead.length === 0 || lead === '#') && /^\s/.test(raw) && (value ? !handed(true, 'a.', after) : after.length === 0 || after === ';' || /^[?!]?:\s/.test(after))) {
+        const head = inClass(lines, lang, i, body);
+        if (head >= 0) {
+          is = member = true;
+          field = lead.length === 0;   // #name is only ever reached through something
+          if (fields.indexOf(head) < 0) fields.push(head);   // this.NAME = … in this class only changes it
+        }
       }
       if (!is && byValue && !(code.trimEnd().endsWith(',') && !opens(code))) {   // name = 1, alone on its line is a field of a table or a named argument
         // The first time the name is given a value in a function: at the start of the line, or through self.
@@ -914,11 +963,17 @@ export function assigned(lines: string[], lang: Language, name: string): number[
         continue;
       }
       hand = mine = opener = false;
+      if (ts && member && !field) {   // private NAME, constructor(private NAME): this.NAME = … in that class only changes it
+        const head = classAround(lines, lang, i, around);
+        if (head >= 0 && fields.indexOf(head) < 0) fields.push(head);
+      }
+      if (field) { out.push(i, 4); break; }
       if (byValue && !member && !inner) valued = true;   // declared here: a value given further down only changes it
       if (!member && /\b(private|public|protected|internal|fileprivate|readonly|lateinit)\b[^(),;=]*$/.test(before)) member = true;   // private final String NAME; private val NAME
       out.push(i, member ? 1 : 0);
       break;
     }
+    if (hand && mine && fields.length > 0 && fields.indexOf(classAround(lines, lang, i, around)) >= 0) hand = false;   // the class declares it
     if (hand) {
       out.push(i, mine ? 3 : 2);
       if (mine || opener) through = true;

@@ -218,6 +218,17 @@ function belongs(name: string, q: string): boolean {
   return c === 46 || c === 58 || c === 35;
 }
 
+/** The word stands more than once in the line. */
+function twice(line: string, word: string): boolean {
+  let n = 0;
+  for (let at = line.indexOf(word); at >= 0; at = line.indexOf(word, at + 1)) {
+    const a = at > 0 ? line.charCodeAt(at - 1) : 32, b = at + word.length < line.length ? line.charCodeAt(at + word.length) : 32;
+    const w = (c: number): boolean => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36;
+    if (!w(a) && !w(b) && ++n > 1) return true;
+  }
+  return false;
+}
+
 export class App {
   private readonly scene: Scene;
   private readonly atlas: GlyphAtlas;
@@ -2111,12 +2122,13 @@ export class App {
     this.given = [];
     // A function given to a name through a dot (mod.name = function) is kept apart: it counts only when the name
     // is declared nowhere, since it may as well be something put in the place of what is declared elsewhere.
-    const handedHere: Named[] = [], handedFar: Named[] = [], ownHere: Named[] = [], ownFar: Named[] = [];
+    const handedHere: Named[] = [], handedFar: Named[] = [], ownHere: Named[] = [], ownFar: Named[] = [], fieldFar: Named[] = [];
     let asked: Named | null = null, askedHanded = false, askedOwn = false;
     for (let i = 0; i < given.length; i++) {
       const s = given[i];
       const same = root.path + '/' + index.files[s.file] === from.path;
-      if (s.own && !from.member) continue;   // this.name = … says nothing of a name that stands alone
+      if ((s.own || s.field) && !from.member) continue;   // this.name = … and a member of a class say nothing of a name that stands alone
+      if (s.field && same && s.line === from.line && this.doc && this.doc.path === from.path && twice(this.doc.lines[s.line] ?? '', s.name)) continue;   // name = Other.name: the press may be on either
       if (s.own) {   // after every function given to the name, here or in another file
         if (!same) ownFar.push(s);
         else if (s.line === from.line) askedOwn = true;
@@ -2125,7 +2137,7 @@ export class App {
         if (!same) handedFar.push(s);
         else if (s.line === from.line) askedHanded = true;
         else handedHere.push(s);
-      } else if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
+      } else if (!same) (s.field ? fieldFar : others).push(s);   // a member written bare in a class of another file: after what this file gives
       else if (s.line === from.line) asked = s;
       else inFile.push(s);
     }
@@ -2146,7 +2158,13 @@ export class App {
     if (!beside && !own) {
       // Nothing of that name is declared as a function or a type in the file asked in: a variable of the file is
       // nearer than a function of another file. A member may stand anywhere in its class; a variable stands above.
-      const v = nearest(fit(inFile), from.member);
+      // (A member written bare in its class gives way to a function or a method of that name, wherever that is.)
+      let v = nearest(fit(count > 0 ? inFile.filter((s) => !s.field) : inFile), from.member);
+      if (v && from.member && !askedOwn) {
+        // The class asked in gives the member itself, below a class further up that declares one of that name.
+        const o = nearest(ownHere, false);
+        if (o && v.line < o.line) v = o;
+      }
       if (v) { this.goTo(index.files[v.file], v.line); return; }
     }
     if (count === 0 && !here) {
@@ -2171,7 +2189,11 @@ export class App {
           this.rankNames();
         } else if (askedOwn) this.closePalette();   // asked of the line that gives it first: nothing moves
         else if (o) this.goTo(index.files[o.file], o.line);
-        else if (ownFar.length === 1) this.goTo(index.files[ownFar[0].file], ownFar[0].line);   // a class of another file, last of all
+        else if (fieldFar.length === 1) this.goTo(index.files[fieldFar[0].file], fieldFar[0].line);
+        else if (fieldFar.length > 1) {
+          for (let i = 0; i < fieldFar.length; i++) this.named.push(fieldFar[i]);
+          this.rankNames();
+        } else if (ownFar.length === 1) this.goTo(index.files[ownFar[0].file], ownFar[0].line);   // a class of another file, last of all
         else if (ownFar.length > 1) {
           for (let i = 0; i < ownFar.length; i++) this.named.push(ownFar[i]);
           this.rankNames();
