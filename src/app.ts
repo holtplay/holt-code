@@ -2146,11 +2146,19 @@ export class App {
     // A function given to a name through a dot (mod.name = function) is kept apart: it counts only when the name
     // is declared nowhere, since it may as well be something put in the place of what is declared elsewhere.
     const handedHere: Named[] = [], handedFar: Named[] = [], ownHere: Named[] = [], ownFar: Named[] = [], fieldHere: Named[] = [], fieldFar: Named[] = [];
-    let asked: Named | null = null, askedHanded = false, askedOwn = false, askedField = false, mine: Named | null = null, at = -1;
+    const heldHere: Named[] = [], heldFar: Named[] = [];
+    let asked: Named | null = null, askedHanded = false, askedOwn = false, askedField = false, askedHeld = false, mine: Named | null = null, at = -1;
     const lines = this.doc && this.doc.path === from.path ? this.doc.lines : null, lang = lines && this.doc ? this.doc.language : null;
     for (let i = 0; i < given.length; i++) {
       const s = given[i];
       const same = root.path + '/' + index.files[s.file] === from.path;
+      if (s.held) {
+        // Declared inside a function given to module.exports: looked at when everything else has found nothing.
+        if (same && s.line === from.line) askedHeld = true;
+        else if (same && s.name === q) heldHere.push(s);
+        else heldFar.push(s);
+        continue;
+      }
       if (s.own && !from.member) continue;   // this.name = … says nothing of a name that stands alone
       if (s.field) {
         // A member written bare in a class. It is what was asked after for certain only when this.name is pressed in
@@ -2228,6 +2236,16 @@ export class App {
         else if (fieldFar.length > 1) {
           for (let i = 0; i < fieldFar.length; i++) this.named.push(fieldFar[i]);
           this.rankNames();
+        } else {
+          // Nothing at all: what a function given to module.exports keeps to itself, of this file before another.
+          const k = nearest(heldHere, true);
+          if (askedHeld) this.closePalette();   // asked of the line that declares it
+          else if (k) this.goTo(index.files[k.file], k.line);
+          else if (heldFar.length === 1) this.goTo(index.files[heldFar[0].file], heldFar[0].line);
+          else if (heldFar.length > 1) {
+            for (let i = 0; i < heldFar.length; i++) this.named.push(heldFar[i]);
+            this.rankNames();
+          }
         }
       }
       return;

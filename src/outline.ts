@@ -14,7 +14,10 @@ export interface Sym {
   parent: number;
   /** An arrow given to a name with a dot in it (exports.name = () => …), not a declaration written out. */
   arrow?: boolean;
-  /** Inside a function given to `module.exports` at the margin: listed in its file, but no declaration to go to. */
+  /**
+   * Inside a function given to `module.exports` at the margin: listed in its file, but it belongs to that function.
+   * Going to a name takes it only when nothing else has the name.
+   */
   held?: boolean;
 }
 
