@@ -29,6 +29,8 @@ shot tree "$ROOT/src/icons.ts"
 shot go-to-file "$ROOT" --do command=16 --do type=sna --do wait=5
 shot search "$ROOT" --do command=17 --do type=scroll --do wait=40 --do key=ArrowDown --do key=ArrowDown
 shot search-taken "$ROOT" --do command=17 --do type=glyphRequest --do wait=40 --do key=Enter
+shot search-choices "$ROOT" --do command=17 --do type=scroll --do command=29 --do wait=40 --do key=ArrowDown
+shot search-choices-taken "$ROOT" --do command=17 --do type=Scroll --do command=28 --do command=29 --do wait=40 --do key=ArrowDown --do key=Enter
 shot tabs "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do command=16 --do type=syntax.ts --do wait=8 --do key=Enter --do key=ArrowDown --do move=1090,36
 shot tabs-close "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do cmdkey=1 --do close= --do move=1560,36
 shot tabs-many "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do command=16 --do type=syntax.ts --do wait=8 --do key=Enter --do command=16 --do type=files.ts --do wait=8 --do key=Enter --do command=16 --do type=dom.ts --do wait=8 --do key=Enter --do command=16 --do type=native.ts --do wait=8 --do key=Enter --do command=16 --do type=README.md --do wait=8 --do key=Enter --do command=16 --do type=AGENTS.md --do wait=8 --do key=Enter --do command=16 --do type=package.json --do wait=8 --do key=Enter --do command=16 --do type=tsconfig.json --do wait=8 --do key=Enter --do command=16 --do type=bundle.sh --do wait=8 --do key=Enter --do command=16 --do type=snapshots.sh --do wait=8 --do key=Enter
@@ -53,6 +55,7 @@ shot light "$ROOT/src/app.ts" --do look=light --do wheel=0,2400 --do down=900,40
 shot light-wrap "$ROOT/AGENTS.md" --do look=light --do command=22
 shot light-tabs "$ROOT" --do look=light --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do menu=1080,40 --do move=1140,100
 shot light-search "$ROOT" --do look=light --do command=17 --do type=scroll --do wait=40 --do key=ArrowDown
+shot light-search-choices "$ROOT" --do look=light --do command=17 --do type=Scroll --do command=28 --do wait=40 --do key=ArrowDown
 shot light-find "$ROOT/src/app.ts" --do look=light --do command=7 --do type=scroll --do command=8
 shot light-find-choices "$ROOT/src/app.ts" --do look=light --do command=7 --do type=Scroll --do command=28
 shot light-welcome --do look=light --do "recent=$ROOT" --do "recent=$ROOT/src" --do "recent=$HOME"

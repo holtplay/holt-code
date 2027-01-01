@@ -365,7 +365,7 @@ function run(startPath: string): void {
       writeChoices();
       w.setMenus(menus());
     }
-    // So are find's two choices (in its field), and opening a hit of the project's search clears them.
+    // So are find's two choices (in its field, and in the field of the project's search).
     if (app.findOptions !== findChoices) {
       findChoices = app.findOptions;
       w.setMenus(menus());
