@@ -2598,7 +2598,7 @@ export class App {
     // A tab that is not kept has its name set back, as it is about to be replaced.
     const color = on ? (t.kept ? C.bright : C.hover) : t.kept ? C.dim : C.faint;
     const tx = ix + icon + this.px(8);
-    if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, closing ? c.x - this.px(4) : right - this.px(18));   // a name that fits its tab ends just short of the mark that closes it
+    if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, closing ? c.x - this.px(4) : right - this.px(8));   // a name that fits its tab ends just short of the mark that closes it
     if (closing && c.x >= x0) {
       if (hot && this.hoverClose) B.rect(c.x, c.y, c.w, c.h, C.hover, 0.16, this.px(5));
       B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
