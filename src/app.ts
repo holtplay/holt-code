@@ -479,10 +479,10 @@ export class App {
     this.switcher = false;
     this.menu = null;
     if (this.inPlace()) this.lineBack();
+    if (this.palette || this.switcher) this.hoverFind = 0;   // the pointer was over the panel that goes, not over the bar
     this.palette = null;
     this.pick = -1;
     this.hoverHead = false;
-    this.hoverFind = 0;   // the pointer may have been over a choice of the panel that is gone
     if (isDirectory(clean)) {
       this.host.leaving();
       this.tree.open(clean);
@@ -1735,6 +1735,7 @@ export class App {
   private openPalette(mode: 'files' | 'search' | 'line' | 'symbols'): void {
     const root = this.tree.root;
     if (!root) return;
+    this.hoverFind = 0;   // a panel takes the pointer, which has not moved over this one yet
     if (mode === 'line' || mode === 'symbols') {
       const doc = this.doc;
       if (!doc || !doc.isText) return;
@@ -1752,7 +1753,6 @@ export class App {
       return;
     }
     this.closeSwitcher();
-    this.hoverFind = 0;   // the pointer has not moved over the panel yet
     const picked = mode === 'search' ? this.selectedText() : '';
     if (picked && !picked.includes('\n')) this.query = picked;
     else if (!this.palette || this.inPlace()) this.query = '';   // changing between these two keeps what was typed
