@@ -336,7 +336,13 @@ const SEARCH_MAX_BYTES = 2 * 1024 * 1024;
 /** Lower case for comparing, but only where that keeps every character in its place (columns must stay true). */
 export function fold(text: string): string {
   const low = text.toLowerCase();
-  return low.length === text.length ? low : text;
+  if (low.length === text.length) return low;
+  // The one letter whose small form is longer (the capital I with a dot) stays as it is, so that every place in
+  // the line keeps its number; what stands between two of them is folded as a whole.
+  const parts = text.split('\u0130');
+  let out = parts[0].toLowerCase();
+  for (let i = 1; i < parts.length; i++) out += '\u0130' + parts[i].toLowerCase();
+  return out.length === text.length ? out : text;
 }
 
 function snippet(rel: string, line: number, text: string, start: number, at: number, end: number): Hit {

@@ -18,6 +18,8 @@ shot select "$ROOT/src/app.ts" --do wheel=0,900 --do down=900,400 --do move=1500
 shot zoom "$ROOT/src/syntax.ts" --do command=1 --do command=1 --do command=1
 shot no-sidebar "$ROOT/src/paint.ts" --do command=6
 shot find "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=8
+shot find-choices "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=29 --do command=8
+shot find-words "$ROOT/scripts/sample-find.txt" --do command=7 --do type=total --do command=29
 shot drop "$ROOT" --do drop=1
 shot image "$ROOT/docs/screenshot.png"
 shot image-zoom "$ROOT/docs/screenshot.png" --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do wheel=300,200
@@ -52,6 +54,7 @@ shot light-wrap "$ROOT/AGENTS.md" --do look=light --do command=22
 shot light-tabs "$ROOT" --do look=light --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do command=16 --do type=icons.ts --do wait=8 --do key=Enter --do menu=1080,40 --do move=1140,100
 shot light-search "$ROOT" --do look=light --do command=17 --do type=scroll --do wait=40 --do key=ArrowDown
 shot light-find "$ROOT/src/app.ts" --do look=light --do command=7 --do type=scroll --do command=8
+shot light-find-choices "$ROOT/src/app.ts" --do look=light --do command=7 --do type=Scroll --do command=28
 shot light-welcome --do look=light --do "recent=$ROOT" --do "recent=$ROOT/src" --do "recent=$HOME"
 shot light-image "$ROOT/docs/screenshot.png" --do look=light
 shot find-compose "$ROOT/AGENTS.md" --do command=7 --do text=界面 --do "compose=wen zi"
