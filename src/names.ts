@@ -571,6 +571,9 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
  * True when a function is given to a name reached through something else, wherever the line stands: a function of
  * a module or of an object that another function sets up. `lead` is the line up to the name, `after` what follows.
  */
+/** A class starts on this line: class A {, = class {, => class extends B {, class A with its bracket below. Not a comment. */
+const CLASS = /^(?!\s*(?:\/\/|\*|\/\*))(?:.*[^\w$.])?class(?:\s+[\w$]+)?\s*(?:[{<]|extends\b|implements\b|$)/;
+
 function handed(ts: boolean, lead: string, after: string): boolean {
   if (!ts && /^function\s+[\w.]*[.:]$/.test(lead)) return after.charCodeAt(0) === 40;   // Lua: function mod.NAME(, function obj:NAME(
   if (!/^[\w$]+(?:\.[\w$]+)*\.$/.test(lead) || after.charCodeAt(0) !== 61) return false;   // mod.NAME =, a.b.NAME =: at the start of its line
@@ -795,7 +798,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     }
     if (byValue && valued && (HEADER.test(raw) || /^\s*[\w.:-]+\s*\(\)\s*\{/.test(raw))) valued = false;   // another function starts
     if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
-    if (ts && through && ((/^[A-Za-z_$]/.test(raw) && !/^[\w$.]+\.prototype\b/.test(raw)) || /(^|[^\w$.])class(\s+[\w$]+)?(\s+extends\b.*)?\s*(<.*)?\{\s*$/.test(raw) || /^\s*(?:export\s+|default\s+|declare\s+|abstract\s+)*class\b/.test(raw) || /^\s*(?:export\s+|default\s+)*function\s+[A-Z]/.test(raw))) through = false;   // another class, or another statement of the file
+    if (ts && through && ((/^[A-Za-z_$]/.test(raw) && !/^[\w$.]+\.prototype\b/.test(raw)) || (raw.indexOf('class') >= 0 && CLASS.test(raw)) || /^\s*(?:export\s+|default\s+)*function\s+[A-Z]/.test(raw))) through = false;   // another class, or another statement of the file
     if (lists && remark) {   // inside a comment of several lines that began in a list: no name is read there
       const shut = raw.indexOf('*/');
       if (shut >= 0) {   // */ C,
