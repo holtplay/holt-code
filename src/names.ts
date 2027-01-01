@@ -574,6 +574,21 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
 /** A class starts on this line: class A {, = class {, => class extends B {, class A with its bracket below. Not a comment. */
 const CLASS = /^(?!\s*(?:\/\/|\*|\/\*))(?:.*[^\w$.])?class(?:\s+[\w$]+)?\s*(?:[{<]|extends\b|implements\b|$)/;
 
+/**
+ * True when line `i` stands directly in the body of a class or an interface: the nearest line above that is indented
+ * less is the head of one. Lines of a method are indented more than its head, so they answer to the method.
+ */
+function inClass(lines: string[], i: number): boolean {
+  const indent = (s: string): number => { let k = 0; while (k < s.length && (s.charCodeAt(k) === 32 || s.charCodeAt(k) === 9)) k++; return k === s.length ? -1 : k; };
+  const own = indent(lines[i]);
+  for (let j = i - 1, stop = Math.max(0, i - 4000); j >= stop; j--) {
+    const at = indent(lines[j]);
+    if (at < 0 || at >= own) continue;
+    return (lines[j].indexOf('class') >= 0 && CLASS.test(lines[j])) || /^\s*(?:export\s+|declare\s+|default\s+)*interface\s/.test(lines[j]);
+  }
+  return false;
+}
+
 function handed(ts: boolean, lead: string, after: string): boolean {
   if (!ts && /^function\s+[\w.]*[.:]$/.test(lead)) return after.charCodeAt(0) === 40;   // Lua: function mod.NAME(, function obj:NAME(
   if (!/^[\w$]+(?:\.[\w$]+)*\.$/.test(lead) || after.charCodeAt(0) !== 61) return false;   // mod.NAME =, a.b.NAME =: at the start of its line
@@ -869,6 +884,12 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       if (!is && typed && (prev === 44 || (prev === 42 && /,\s*\*+$/.test(before))) && (!NO_CALL.has(head) || head === 'for') && /^(=(?![=>])|;|,|\[)/.test(after)) {
         // int a, NAME;  char *a, *NAME = 0;  int a = 1, NAME = 2;
         if (/^\s*(?:for\s*\(\s*)?(?:[\w<>:\[\]]+\s+)+[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?(?:\s*,\s*[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?)*\s*,\s*\**$/.test(before) && (!lang.keywords.has(head) || lang.types.has(head) || head === 'for')) is = true;
+      }
+      // A member written in the body of a class with no word before it: NAME = 1;  #NAME = 0;  NAME;  NAME?: T
+      // (a function given to it is a method, and is found as one).
+      if (!is && ts && (lead.length === 0 || lead === '#') && /^\s/.test(raw) && (value ? !handed(true, 'a.', after) : after.length === 0 || after === ';' || /^[?!]?:\s/.test(after)) && inClass(lines, i)) {
+        is = member = true;
+        through = true;   // this.NAME = … further down in the class only changes it
       }
       if (!is && byValue && !(code.trimEnd().endsWith(',') && !opens(code))) {   // name = 1, alone on its line is a field of a table or a named argument
         // The first time the name is given a value in a function: at the start of the line, or through self.
