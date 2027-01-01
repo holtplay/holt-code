@@ -314,6 +314,8 @@ export class App {
   private hits: Hit[] = [];
   private hitPick = 0;
   private hitScroll = 0;
+  /** How far the wheel has turned over the list beyond the last whole row, in pixels. */
+  private hitTurn = 0;
   private index: ProjectFiles | null = null;
   /** How many files of the index the search has read. */
   private scanned = 0;
@@ -437,6 +439,7 @@ export class App {
     this.h = h;
     if (ratio !== 1) {
       this.s = scale;
+      this.hitTurn *= ratio;
       this.sideW = Math.round(this.sideW * ratio);
       this.scrollX = Math.round(this.scrollX * ratio);
       if (!this.doc || !this.doc.isText) this.scrollY = Math.round(this.scrollY * ratio);   // text is kept on its line by layout()
@@ -1826,6 +1829,7 @@ export class App {
     this.hits = [];
     this.hitPick = 0;
     this.hitScroll = 0;
+    this.hitTurn = 0;
     this.scanned = 0;
     if (this.palette === 'files') this.rank();
     if (this.palette === 'symbols') this.rankSymbols();
@@ -1864,6 +1868,7 @@ export class App {
     const row = (s: Sym): Hit => ({ path: s.name, line: s.line, col: s.col, text: s.parent >= 0 ? syms[s.parent].name : '', at: s.depth });
     this.hitPick = 0;
     this.hitScroll = 0;
+    this.hitTurn = 0;
     if (q.length === 0) {
       this.hits = syms.map(row);
       return;
@@ -2310,6 +2315,7 @@ export class App {
   }
 
   private keepHitInView(): void {
+    this.hitTurn = 0;   // the list was moved by something other than the wheel
     const most = Math.max(0, this.hits.length - PALETTE_ROWS);
     if (this.hitPick < this.hitScroll) this.hitScroll = this.hitPick;
     else if (this.hitPick >= this.hitScroll + PALETTE_ROWS) this.hitScroll = this.hitPick - PALETTE_ROWS + 1;
@@ -3465,10 +3471,16 @@ export class App {
       return;
     }
     if (this.palette) {
-      if (this.hitAt(x, y) >= 0 && dy !== 0) {
-        this.hitScroll += dy > 0 ? 1 : -1;
+      if (this.hitAt(x, y) >= 0 && dy !== 0 && Number.isFinite(dy)) {
+        // As far as the wheel turned, like the code: a touch of the trackpad is many small turns, a notch of a mouse one large one.
+        if (this.hitTurn * dy < 0) this.hitTurn = 0;   // turned back: part of a row the other way is not to be undone first
+        this.hitTurn += dy;
+        const rows = Math.trunc(this.hitTurn / this.paletteBox().rowH);
+        this.hitTurn %= this.paletteBox().rowH;
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
-        this.hitScroll = Math.max(0, Math.min(most, this.hitScroll));
+        const to = this.hitScroll + rows;
+        if ((to <= 0 && this.hitTurn < 0) || (to >= most && this.hitTurn > 0)) this.hitTurn = 0;   // past an end nothing is owed
+        this.hitScroll = Math.max(0, Math.min(most, to));
         const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
         // The row chosen is always in sight, and the file shows what is chosen.
         if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
