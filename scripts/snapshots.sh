@@ -20,6 +20,7 @@ shot no-sidebar "$ROOT/src/paint.ts" --do command=6
 shot find "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=8
 shot find-choices "$ROOT/src/app.ts" --do command=7 --do type=scroll --do command=29 --do command=8
 shot find-words "$ROOT/scripts/sample-find.txt" --do command=7 --do type=total --do command=29
+shot cut "$ROOT/scripts/sample-a-file-whose-name-is-too-long-for-its-tab-and-for-the-side-of-the-window.txt" --do command=16 --do type=sample-a --do wait=8
 shot drop "$ROOT" --do drop=1
 shot image "$ROOT/docs/screenshot.png"
 shot image-zoom "$ROOT/docs/screenshot.png" --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do command=1 --do wheel=300,200
