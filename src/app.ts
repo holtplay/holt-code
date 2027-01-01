@@ -210,6 +210,14 @@ interface PictureFile { stamp: string; w: number; h: number; picture: Picture | 
 
 type Drag = null | 'divider' | 'treeBar' | 'codeBarV' | 'codeBarH' | 'select' | 'page' | 'tab';
 
+/** True when a listed name is `q` after what it belongs to: Recv.q, Foo::q, Type#q. */
+function belongs(name: string, q: string): boolean {
+  const at = name.length - q.length;
+  if (at < 1 || !name.endsWith(q)) return false;
+  const c = name.charCodeAt(at - 1);
+  return c === 46 || c === 58 || c === 35;
+}
+
 export class App {
   private readonly scene: Scene;
   private readonly atlas: GlyphAtlas;
@@ -286,7 +294,7 @@ export class App {
   /** Where a name was asked after, while the project is read for the place that declares it. */
   private defining: { path: string; line: number } | null = null;
   /** The press that asked: what follows it as the second of two presses is no press of its own. */
-  private definePress = false;
+  private definePress = 0;
   /** What the file shown declares, listed when the panel for it opened. */
   private syms: Sym[] = [];
   private query = '';
@@ -2035,7 +2043,9 @@ export class App {
     while (t + 2 < tokens.length && tokens[t] <= col) t += 2;
     const kind = tokens.length > 1 ? tokens[t + 1] : -1;
     const first = text.charCodeAt(a);
-    if (kind === T_KEYWORD || kind === T_NUMBER || kind === T_STRING || kind === T_COMMENT || (first >= 48 && first <= 57)) return '';
+    // After a dot one of the language's words is a name like any other (node.type, map.get).
+    const own = kind === T_KEYWORD && !(a > 0 && text.charCodeAt(a - 1) === 46);
+    if (own || kind === T_NUMBER || kind === T_STRING || kind === T_COMMENT || (first >= 48 && first <= 57)) return '';
     return text.slice(a, b);
   }
 
@@ -2063,21 +2073,16 @@ export class App {
     // Read only in part, the project may declare the name again where it was not read: the list says what was found.
     if (this.namedFiles < index.files.length) return;
     const q = this.query;
+    // The places that declare the name as it is written; failing any, those that list it after what it belongs to
+    // (Recv.Name, Foo::bar).
     let one: Named | null = null, count = 0, here = false;
-    for (let i = 0; i < this.named.length; i++) {
-      const s = this.named[i];
-      // A name may be listed with what it belongs to before it (Recv.Name, Foo::bar) or a mark after it (empty?).
-      if (s.name !== q) {
-        const at = s.name.lastIndexOf(q);
-        if (at < 0) continue;
-        const end = at + q.length;
-        if ((at > 0 && isWordCode(s.name.charCodeAt(at - 1))) || (end < s.name.length && isWordCode(s.name.charCodeAt(end)))) continue;
-        let after = end;
-        while (after < s.name.length && !isWordCode(s.name.charCodeAt(after))) after++;
-        if (after < s.name.length) continue;   // it is not the last word of the name
+    for (let pass = 0; pass < 2 && count === 0 && !here; pass++) {
+      for (let i = 0; i < this.named.length; i++) {
+        const s = this.named[i];
+        if (pass === 0 ? s.name !== q : !belongs(s.name, q)) continue;
+        if (s.line === from.line && root.path + '/' + index.files[s.file] === from.path) here = true;
+        else { one = s; count++; }
       }
-      if (s.line === from.line && root.path + '/' + index.files[s.file] === from.path) here = true;
-      else { one = s; count++; }
     }
     if (count === 1 && one) this.goTo(index.files[one.file], one.line);
     else if (count === 0 && here) this.closePalette();   // it was asked of the one place that declares it
@@ -2090,15 +2095,22 @@ export class App {
     this.closePalette();
     const path = root.path + '/' + file;
     const now = this.history[this.historyAt];
-    if (this.doc && this.doc.path === path && now && now.path === path) {
+    const same = !!this.doc && this.doc.path === path && !!now && now.path === path;
+    const top = same ? this.top() : 0;
+    if (same) {
+      // The file shown has been gone into: its tab stays, as that of a file gone to does.
+      if (this.tabs[this.tabAt]) this.tabs[this.tabAt].kept = true;
+      now.soft = false;
+    } else this.openPath(path);
+    if (this.doc && this.doc.isText) this.showLine(line + 1);
+    if (same && Math.abs(this.top() - top) >= 1) {
       // Another place of the file shown: the place left is one to come back to.
-      now.top = this.top();
+      now.top = top;
       this.history.length = this.historyAt + 1;
       this.history.push({ path, top: 0, soft: false });
       if (this.history.length > 100) this.history.shift();
       this.historyAt = this.history.length - 1;
-    } else this.openPath(path);
-    if (this.doc && this.doc.isText) this.showLine(line + 1);
+    }
     this.focus = 'code';
   }
 
@@ -2966,8 +2978,8 @@ export class App {
   pointer(kind: number, x: number, y: number, button: number, clicks: number, mods: number): void {
     this.layout();
     if (kind === POINTER_DOWN) {
-      if (clicks >= 2 && this.definePress) return;   // the second of two presses, of which the first went to a name
-      this.definePress = false;
+      if (clicks >= 2 && Date.now() - this.definePress < 1000) return;   // the second of two presses, of which the first went to a name
+      this.definePress = 0;
     }
     if (kind === POINTER_LEAVE && this.drag === 'tab') return;   // a tab in hand stays where the pointer was last
     this.mx = x;
@@ -3178,7 +3190,7 @@ export class App {
       this.dropPair();
       if (button === 0 && clicks === 1 && !second && (mods & MOD_CMD) !== 0 && on >= 0 && this.nameAt(p.line, on)) {
         this.define(this.nameAt(p.line, on), p.line);
-        this.definePress = true;
+        this.definePress = Date.now();
         return;
       }
       if (clicks >= 3) {
