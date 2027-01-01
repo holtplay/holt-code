@@ -601,25 +601,40 @@ function heads(line: string, lang: Language): boolean {
 }
 
 /**
- * What inClass() and classAround() found last for each depth of indentation, as the line asked of and its answer.
- * A line answers for a later one of the same depth when no line between them is indented less.
+ * What inClass() and classAround() have found in one reading of a file. `body` and `around` hold, for each depth of
+ * indentation, the line asked of last and its answer: a line answers for a later one of the same depth when no line
+ * between them is indented less. `head` holds what heads() said of a line. `left` is how much looking is still
+ * allowed: when it runs out nothing more is taken for a member, so a file made to be slow costs a bounded time.
  */
-type Bodies = Map<number, number[]>;
+interface Look { body: Map<number, number[]>; around: Map<number, number[]>; head: Map<number, boolean>; left: number }
+
+function headAt(lines: string[], lang: Language, j: number, look: Look): boolean {
+  let is = look.head.get(j);
+  if (is === undefined) {
+    look.left -= lines[j].length >> 2;
+    is = heads(lines[j], lang);
+    look.head.set(j, is);
+  }
+  return is;
+}
 
 /**
  * The head of the class or interface in whose body line `i` directly stands, or -1: the nearest line above that is
  * indented less is that head. Lines of a method are indented more than its head, so they answer to the method. A
  * line that carries on the one above it (which ends in an operator or an opening bracket) is no member.
  */
-function inClass(lines: string[], lang: Language, i: number, last: Bodies): number {
-  const own = indentOf(lines[i]), was = last.get(own);
+function inClass(lines: string[], lang: Language, i: number, look: Look): number {
+  if (look.left <= 0) return -1;
+  const own = indentOf(lines[i]), was = look.body.get(own);
   let first = true, head = -1;
   for (let j = i - 1, stop = Math.max(0, i - 4000); j >= stop; j--) {
     const at = indentOf(lines[j]);
+    if ((look.left -= 1 + (own >> 3)) <= 0) return -1;
     if (at < 0) continue;
-    if (at < own) { head = heads(lines[j], lang) ? j : -1; break; }
+    if (at < own) { head = headAt(lines, lang, j, look) ? j : -1; break; }
     if (first) {
       const t = lines[j].trim(), c = t.charCodeAt(t.length - 1);
+      look.left -= lines[j].length >> 3;
       if (!(t.startsWith('//') || t.startsWith('*') || t.startsWith('/*') || t.endsWith('*/'))) {   // a comment says nothing
         first = false;
         // + - * / % & | ^ = ? ( [ : the line asked of carries this one on, but the ones after it stand as they did
@@ -628,23 +643,25 @@ function inClass(lines: string[], lang: Language, i: number, last: Bodies): numb
     }
     if (was && j === was[0] && at === own) { head = was[1]; break; }   // the same body as the line asked of before
   }
-  last.set(own, [i, head]);
+  look.body.set(own, [i, head]);
   return head;
 }
 
 /** The head of the nearest class around line `i`, however deep the line stands in it, or -1. */
-function classAround(lines: string[], lang: Language, i: number, last: Bodies): number {
-  const first = indentOf(lines[i]), was = last.get(first);
+function classAround(lines: string[], lang: Language, i: number, look: Look): number {
+  if (look.left <= 0) return -1;
+  const first = indentOf(lines[i]), was = look.around.get(first);
   let own = first, head = -1;
   for (let j = i - 1, stop = Math.max(0, i - 4000); j >= stop && own > 0; j--) {
     const at = indentOf(lines[j]);
+    if ((look.left -= 1 + (own >> 3)) <= 0) return -1;
     if (at < 0) continue;
     if (was && j === was[0] && own === first && at === first) { head = was[1]; break; }   // the same body as the line asked of before
     if (at >= own) continue;
-    if (heads(lines[j], lang)) { head = j; break; }
+    if (headAt(lines, lang, j, look)) { head = j; break; }
     own = at;
   }
-  last.set(first, [i, head]);
+  look.around.set(first, [i, head]);
   return head;
 }
 
@@ -861,7 +878,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
   let valued = false;   // a first value has been seen in this function: the later ones only change it
   let through = false;   // and one given through self in this class
   const fields: number[] = [];   // the heads of the classes that declare the name as a member
-  const body: Bodies = new Map(), around: Bodies = new Map();
+  const look: Look = { body: new Map(), around: new Map(), head: new Map(), left: 400000 + 40 * lines.length };
   const seen: Wrap = { lines: [], left: -1 };
   const lists = LISTS.has(L);
   let remark = false;
@@ -964,7 +981,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       // A member written in the body of a class with no word before it: NAME = 1;  #NAME = 0;  NAME;  NAME?: T
       // (a function given to it is a method, and is found as one).
       if (!is && ts && (lead.length === 0 || lead === '#') && /^\s/.test(raw) && (value ? !handed(true, 'a.', after) && !closes(after) : after.length === 0 || after === ';' || /^[?!]?:\s/.test(after))) {
-        const head = inClass(lines, lang, i, body);
+        const head = inClass(lines, lang, i, look);
         if (head >= 0) {
           is = member = true;
           field = true;
@@ -981,7 +998,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       }
       hand = mine = opener = false;
       if (ts && member && !field) {   // private NAME, constructor(private NAME): this.NAME = … in that class only changes it
-        const head = classAround(lines, lang, i, around);
+        const head = classAround(lines, lang, i, look);
         if (head >= 0 && fields.indexOf(head) < 0) fields.push(head);
       }
       if (field) { out.push(i, hidden ? 5 : 4); break; }
@@ -990,7 +1007,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       out.push(i, member ? 1 : 0);
       break;
     }
-    if (hand && mine && fields.length > 0 && fields.indexOf(classAround(lines, lang, i, around)) >= 0) hand = false;   // the class declares it
+    if (hand && mine && fields.length > 0 && fields.indexOf(classAround(lines, lang, i, look)) >= 0) hand = false;   // the class declares it
     if (hand) {
       out.push(i, mine ? 3 : 2);
       if (mine || opener) through = true;
