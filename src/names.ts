@@ -560,6 +560,18 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
   return took > 0 ? took : lambda(lang, typed, joined, before, after, name) > 0 ? 3 : 0;   // 3: of a function inside another
 }
 
+/**
+ * True when a function is given to a name reached through something else, wherever the line stands: a function of
+ * a module or of an object that another function sets up. `lead` is the line up to the name, `after` what follows.
+ */
+function handed(ts: boolean, lead: string, after: string): boolean {
+  if (!ts && /^function\s+[\w.]*[.:]$/.test(lead)) return after.charCodeAt(0) === 40;   // Lua: function mod.NAME(, function obj:NAME(
+  if (!/^[\w$]+(?:\.[\w$]+)*\.$/.test(lead)) return false;   // mod.NAME, a.b.NAME: at the start of its line
+  if (!ts) return /^=\s*function\b/.test(after);
+  // = function, = async function, = (a, b) =>, = a =>, = async (a) =>, and a list that goes on over the lines below
+  return /^=\s*(?:async\s+)?(?:function\b|[\w$]+\s*=>|\([^()]*\)\s*(?::\s*[\w$<>\[\]., |]+)?\s*=>|\($)/.test(after);
+}
+
 /** True when the quotes before `at` are closed, each kind: what stands there is not in a string. */
 function even(line: string, at: number): boolean {
   let one = 0, two = 0, back = 0;
@@ -801,6 +813,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       else if (go && before.length === 0 && /^\s/.test(code) && code.charCodeAt(end) <= 32 && !lang.keywords.has(name) && /^(func\b.*|chan\b.*|[*\[\]\w.]+(\{\})?(\s+`[^`]*`)?)$/.test(after)) is = member = true;   // a field of a struct: Name string
       else if (word.length > 0 && MEMBER.has(word) && /^[\s\w]*$/.test(before) && /^([:=;!?]|$)/.test(after) && !(a0 === 61 && (a1 === 61 || a1 === 62))) is = member = true;   // private NAME: T
       else if (ts && before.length === 0 && /^\s/.test(code) && /^[?!]?:\s.*;$/.test(after)) is = member = true;   // NAME: T;  NAME?: T;
+      else if ((ts || L === 'Lua') && handed(ts, lead, after)) is = member = true;   // mod.NAME = function (…), function mod.NAME(…)
       else if (L === 'Rust' && /^pub(\([a-z]+\))?$/.test(lead) && a0 === 58) is = member = true;   // pub NAME: T,
       else if (typed && (!NO_CALL.has(head) || head === 'for' || head === 'foreach' || head === 'catch' || head === 'using') && /^[\s\w<>,.:\[\]?(*&}]*$/.test(before)) {
         const one = /^(=(?![=>])|;|\[|\{\s*(get|set|init)\b)/.test(after);
