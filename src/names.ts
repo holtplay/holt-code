@@ -234,9 +234,18 @@ function parameter(lang: Language, typed: boolean, code: string, before: string,
         if (c === 40) d++;
         else if (c === 41 && --d === 0) { close = k; break; }
       }
-      if (close < 0 || !/^\s*(:\s*.+)?\s*\{$/.test(end.slice(close + 1))) return 0;
+      if (close < 0 || !/^\s*(:\s*.+)?\s*\{\s*\}?$/.test(end.slice(close + 1))) return 0;
     }
   }
+  return shaped(lang, typed, before, after);
+}
+
+/**
+ * How a name stands in a list of what a function takes: 0 when not as one of them, 1 when it does, 2 when it is also
+ * made a member of the class (`constructor(private NAME: T)`).
+ */
+function shaped(lang: Language, typed: boolean, before: string, after: string): number {
+  const go = lang.name === 'Go';
   // What stands before the name, less the marks and words that may: ...NAME, *NAME, &NAME, mut NAME, private NAME.
   let lead = before, member = false;
   for (;;) {
@@ -264,6 +273,160 @@ function parameter(lang: Language, typed: boolean, code: string, before: string,
   return /^([,):?]|=(?![=>])|$)/.test(after) ? is : 0;
 }
 
+/** What stands before the bracket of a function written where a value goes: `function (`, `func(`, `fn(`, `[&](`. */
+const LITERAL: Record<string, RegExp> = {
+  'TypeScript': /\bfunction\s*\*?\s*[\w$]*\s*(?:<[^>()]*>)?$/,
+  'Lua': /\bfunction$/,
+  'PHP': /(?:^|[^$\w])(?:function|fn)\s*&?$/,
+  'Go': /\bfunc$/,
+  'Java / Kotlin': /\bfun$/,
+  'C / C++': /\]$/,
+};
+const TYPE = '(?::\\s*[\\w.<>\\[\\]?]+)?';
+/** A block that names what it takes after its brace: `{ a, NAME ->`, `{ a, NAME in`. Before the name, and after it. */
+const BLOCK: Record<string, [RegExp, RegExp]> = {
+  'Java / Kotlin': [new RegExp('\\{\\s*(?:\\w+\\s*' + TYPE + '\\s*,\\s*)*$'), new RegExp('^' + TYPE + '\\s*(?:,\\s*\\w+\\s*' + TYPE + '\\s*)*->')],
+  'Swift': [
+    new RegExp('\\{\\s*(?:\\[[^\\]]*\\]\\s*)?\\(?\\s*(?:\\w+\\s*' + TYPE + '\\s*,\\s*)*$'),
+    new RegExp('^' + TYPE + '\\s*(?:,\\s*\\w+\\s*' + TYPE + '\\s*)*\\)?\\s*(?:async\\s+)?(?:throws\\s+)?(?:->\\s*[\\w.<>\\[\\]?]+\\s*)?in\\b'),
+  ],
+};
+
+/**
+ * What a function takes, when the function is written where a value goes: `(a, NAME) => …`, `NAME => …`,
+ * `function (NAME) {`, `func(NAME T) {`, `lambda NAME: …`, `{ NAME -> …`, and in TypeScript also the names a value is
+ * taken apart into on the way in: `({ a, NAME }) => …`. 0 when the name is not that.
+ */
+function lambda(lang: Language, typed: boolean, code: string, before: string, after: string, name: string): number {
+  const L = lang.name, ts = L === 'TypeScript', jk = L === 'Java / Kotlin', cs = L === 'C#';
+  const p = before.charCodeAt(before.length - 1);
+  const w = lastWord(before);
+  const n0 = name.charCodeAt(0), upper = n0 >= 65 && n0 <= 90;   // a type, by how names are written there
+  if ((ts || cs) && after.startsWith('=>')) {   // NAME => …
+    if (ts) {
+      if (w.length > 0) return w === 'async' || w === 'return' || w === 'yield' || w === 'await' || w === 'default' ? 1 : 0;
+      // Where a value may start; after `):` and after one bar stands the type the function gives back.
+      const two = before.slice(-2);
+      if (before.length === 0 || p === 40 || p === 44 || p === 91 || p === 123 || p === 63 || two === '=>' || two === '&&' || two === '||' || two === '??') return 1;
+      if (p === 61) return two !== '==' && two !== '!=' && two !== '<=' && two !== '>=' ? 1 : 0;
+      return p === 58 && !/\)\s*:$/.test(before) ? 1 : 0;
+    }
+    return p === 40 || p === 44 || p === 61 || w === 'return' ? 1 : 0;   // not `int Count => …`, which is a member
+  }
+  if (jk && after.startsWith('->') && !upper && (p === 40 || p === 61 || w === 'return' || (p === 44 && before.indexOf('(') >= 0))) return 1;   // NAME -> …
+  if (L === 'Python' && /\blambda\s*(?:\**\w+\s*(?:=[^,:]*)?,\s*)*\**$/.test(before) && /^[,:=]/.test(after)) return 1;
+  const block = BLOCK[L];
+  if (block && !(jk && upper) && block[0].test(before) && block[1].test(after)) return 1;
+  // The bracket the name stands in, and for TypeScript the ones of a value taken apart on the way to it.
+  let open = -1, patterns = 0;
+  for (let k = before.length - 1, d = 0; k >= 0; k--) {
+    const c = before.charCodeAt(k);
+    if (c === 41 || c === 93 || c === 125) d++;
+    else if (c === 40 || c === 91 || c === 123) {
+      if (d > 0) d--;
+      else if (c === 40) { open = k; break; }
+      else if (ts && patterns < 2) patterns++;
+      else return 0;
+    }
+  }
+  if (open < 0) return 0;
+  // Not in a value to fall back on, at any of those depths.
+  const value: boolean[] = [];
+  let depth = 0;
+  for (let k = open; k < before.length; k++) {
+    const c = before.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) value[++depth] = false;
+    else if (c === 41 || c === 93 || c === 125) depth--;
+    else if (c === 44) value[depth] = false;
+    else if (c === 61) {
+      const next = before.charCodeAt(k + 1), prev = before.charCodeAt(k - 1);
+      if (next !== 62 && next !== 61 && prev !== 61 && prev !== 33 && prev !== 60 && prev !== 62) value[depth] = true;
+    }
+  }
+  if (depth !== patterns + 1) return 0;
+  for (let d = 1; d <= depth; d++) if (value[d]) return 0;
+  let close = -1;
+  for (let k = 0, d = depth; k < after.length; k++) {
+    const c = after.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) d++;
+    else if ((c === 41 || c === 93 || c === 125) && --d === 0) { close = k; break; }
+  }
+  if (close < 0) return 0;
+  // What the list belongs to: a word for a function before it, or an arrow after it.
+  const rest = after.slice(close + 1).trimStart();
+  const pre = before.slice(0, open).trimEnd();
+  const q = pre.charCodeAt(pre.length - 1);
+  const literal = LITERAL[L];
+  let ok = false;
+  if (literal && literal.test(pre)) ok = L === 'Go' ? code.trimEnd().endsWith('{') : L === 'C / C++' ? /^(\{|->|mutable\b|noexcept\b)/.test(rest) : true;   // Go: `func(a T) {` is a function, `func(a T)` alone a type
+  else if ((ts || cs) && rest.startsWith('=>')) ok = true;
+  else if (ts && /^:[^=;]*=>/.test(rest)) ok = !(isWord(q) || q === 41 || q === 93) || lastWord(pre) === 'async';   // (NAME): T => …, and not the two arms of a choice
+  else if (jk && rest.startsWith('->') && !upper) ok = true;   // (Int, String) -> Unit is a type
+  if (!ok) return 0;
+  const bare = before.endsWith('...') ? before.slice(0, -3).trimEnd() : before;
+  const b = bare.charCodeAt(bare.length - 1);
+  if (patterns > 0) return (b === 123 || b === 91 || b === 44 || b === 58) && /^([,}\]]|=(?![=>]))/.test(after) ? 1 : 0;
+  const is = shaped(lang, typed, before, after);
+  if (is > 0 || !(cs || jk)) return is;
+  return (b === 40 || b === 44) && /^[,)]/.test(after) ? 1 : 0;   // (a, NAME) -> with no types
+}
+
+const WRAP_LINES = 24;
+
+/**
+ * What a function takes, when the list runs over several lines: the lines from the one that opens the bracket to the
+ * one that closes it are read as one. 0 when the name does not stand in such a list, or is not one of what is taken;
+ * else as `parameter()` says, or 3 for a function written where a value goes.
+ */
+function wrapped(lines: string[], lang: Language, typed: boolean, i: number, code: string, at: number, name: string): number {
+  const ts = lang.name === 'TypeScript';
+  const head = /^\s*([\w$]+)/.exec(code);
+  if (head && /^(return|if|elif|else|while|switch|case|throw)$/.test(head[1])) return 0;   // cheap: most lines a name is used on
+  // Up to the bracket the name stands in.
+  let top = -1, patterns = 0, d = 0;
+  for (let j = i; top < 0 && j >= 0 && j > i - WRAP_LINES; j--) {
+    const text = j === i ? code.slice(0, at) : blank(lines[j], lang);
+    if (j < i && d === 0) {
+      const e = text.trimEnd(), last = e.charCodeAt(e.length - 1);
+      if (last === 59 || last === 125) return 0;   // a statement ends there: no list runs on from it
+    }
+    for (let k = text.length - 1; k >= 0; k--) {
+      const c = text.charCodeAt(k);
+      if (c === 41 || c === 93 || c === 125) d++;
+      else if (c === 40 || c === 91 || c === 123) {
+        if (d > 0) { d--; continue; }
+        if (c === 40) { top = j; break; }
+        const lead = text.slice(0, k).trimEnd(), l = lead.charCodeAt(lead.length - 1);
+        if (ts && patterns < 2 && (lead.length === 0 || l === 40 || l === 44 || l === 91 || l === 123 || l === 58)) patterns++;
+        else return 0;
+      }
+    }
+  }
+  if (top < 0) return 0;
+  // Down to where it closes.
+  let bottom = -1;
+  d = patterns + 1;
+  for (let j = i; bottom < 0 && j < lines.length && j < i + WRAP_LINES; j++) {
+    const text = j === i ? code.slice(at + name.length) : blank(lines[j], lang);
+    for (let k = 0; k < text.length; k++) {
+      const c = text.charCodeAt(k);
+      if (c === 40 || c === 91 || c === 123) d++;
+      else if ((c === 41 || c === 93 || c === 125) && --d === 0) { bottom = j; break; }
+    }
+  }
+  if (bottom < 0 || (top === i && bottom === i)) return 0;   // on one line it has been looked at already
+  let joined = '', pos = 0;
+  for (let j = top; j <= bottom; j++) {
+    if (j === i) pos = joined.length + at;
+    joined += (j === i ? code : blank(lines[j], lang)) + ' ';
+    if (joined.length > 2 * LINE_MAX) return 0;
+  }
+  const php = lang.name === 'PHP' && joined.charCodeAt(pos - 1) === 36;
+  const before = joined.slice(0, php ? pos - 1 : pos).trimEnd(), after = joined.slice(pos + name.length).trim();
+  const took = parameter(lang, typed, joined, before, after);
+  return took > 0 ? took : lambda(lang, typed, joined, before, after, name) > 0 ? 3 : 0;   // 3: of a function inside another
+}
+
 /**
  * The lines (from 0) of a file on which `name` is declared as a constant, a variable, a member that holds a value or
  * something a function takes, each followed by 1 for a member of a class and 0 for the rest.
@@ -287,7 +450,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
     if (raw.indexOf(name) < 0) continue;
     const start = raw.trimStart();
-    if (start.startsWith('*') || start.startsWith('/*')) continue;   // the inside of a comment of several lines
+    if (lang.block.length > 0 && (start.startsWith('* ') || start === '*' || start.startsWith('*/') || start.startsWith('/*'))) continue;   // the inside of a comment of several lines
     if (L === 'PHP' && new RegExp('\\bdefine\\(\\s*[\'"]' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '[\'"]').test(raw)) { out.push(i, 0); continue; }
     const code = blank(raw, lang);
     const first = /^\s*([\w$]+)/.exec(code);
@@ -305,11 +468,12 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       let word = lastWord(before);
       if (word === 'mut') word = lastWord(before.slice(0, before.length - 3).trimEnd());   // let mut NAME, static mut NAME
       const lead = before.trimStart();
-      let is = false, member = false;
+      let is = false, member = false, inner = false;
       const took = parameter(lang, typed, code, before, after);
       if (word.length > 0 && words.has(word) && !(lastWord(before) === 'mut' && word !== 'let' && word !== 'static')) is = true;   // const NAME, let mut NAME (not &mut NAME)
       else if (L === 'C / C++' && /^\s*#\s*define$/.test(before)) is = true;
       else if (took > 0) { is = true; member = took === 2; }   // function f(NAME: T)
+      else if (lambda(lang, typed, code, before, after, name) > 0) is = inner = true;   // (a, NAME) => …
       else if (prev === 44 && /^(=(?![=>])|[,;:]|$)/.test(after) && together(before, words, ts || L === 'Swift' || L === 'WGSL / GLSL')) is = true;   // let a = 1, NAME; local a, NAME
       else if (ts && unpacked(before, after)) is = true;   // const { a, NAME } = …
       else if (/\bfor\s*\(?\s*(?:[\w$]+\s*,\s*)*$/.test(before) && /^(,\s*[\w$]+\s*)*\s*\)?\s*(in|of)\b/.test(after) && word !== 'in') is = true;   // for NAME in, for k, NAME in
@@ -348,8 +512,12 @@ export function assigned(lines: string[], lang: Language, name: string): number[
         if (is && self) through = true;
         else if (is) valued = true;
       }
+      if (!is) {
+        const took = wrapped(lines, lang, typed, i, code, at, name);   // a list of what a function takes, over several lines
+        if (took > 0) { is = true; member = took === 2; inner = took === 3; }
+      }
       if (!is) continue;
-      if (byValue && !member) valued = true;   // declared here: a value given further down only changes it
+      if (byValue && !member && !inner) valued = true;   // declared here: a value given further down only changes it
       if (!member && /\b(private|public|protected|internal|fileprivate|readonly|lateinit)\b[^(),;=]*$/.test(before)) member = true;   // private final String NAME; private val NAME
       out.push(i, member ? 1 : 0);
       break;
