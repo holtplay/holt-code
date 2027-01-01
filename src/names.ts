@@ -16,6 +16,11 @@ export interface Named {
   line: number;
   /** Of a constant or a variable: it is a member of a class, reached through a dot. */
   member?: boolean;
+  /**
+   * Of a member: the line gives it a function (mod.name = function) rather than declares it. It may be where the
+   * name comes from, or something put in its place for a while: it counts when the name is declared nowhere.
+   */
+  handed?: boolean;
 }
 
 const NAMES_MAX_BYTES = 1024 * 1024;
@@ -48,7 +53,7 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
   }
   if (want) {
     const at = assigned(lines, lang, want);
-    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] === 1 });
+    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] !== 0, handed: at[i + 1] === 2 });
   }
   const syms = outline(lines, lang, name);
   for (let i = 0; i < syms.length; i++) {
@@ -566,10 +571,43 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
  */
 function handed(ts: boolean, lead: string, after: string): boolean {
   if (!ts && /^function\s+[\w.]*[.:]$/.test(lead)) return after.charCodeAt(0) === 40;   // Lua: function mod.NAME(, function obj:NAME(
-  if (!/^[\w$]+(?:\.[\w$]+)*\.$/.test(lead)) return false;   // mod.NAME, a.b.NAME: at the start of its line
-  if (!ts) return /^=\s*function\b/.test(after);
-  // = function, = async function, = (a, b) =>, = a =>, = async (a) =>, and a list that goes on over the lines below
-  return /^=\s*(?:async\s+)?(?:function\b|[\w$]+\s*=>|\([^()]*\)\s*(?::\s*[\w$<>\[\]., |]+)?\s*=>|\($)/.test(after);
+  if (!/^[\w$]+(?:\.[\w$]+)*\.$/.test(lead) || after.charCodeAt(0) !== 61) return false;   // mod.NAME =, a.b.NAME =: at the start of its line
+  let k = 1;
+  const n = after.length;
+  const space = (): void => { while (k < n && after.charCodeAt(k) <= 32) k++; };
+  const word = (w: string): boolean => {
+    if (!after.startsWith(w, k) || (k + w.length < n && isWord(after.charCodeAt(k + w.length)))) return false;
+    k += w.length;
+    return true;
+  };
+  space();
+  if (!ts) return word('function');
+  if (word('async')) space();
+  if (word('function')) return true;
+  // x =>, (a, b) =>, <T>(a: T): T =>, and a list that goes on over the lines below
+  if (after.charCodeAt(k) === 60) {
+    const shut = after.indexOf('>(', k);
+    if (shut < 0) return false;
+    k = shut + 1;
+  }
+  if (after.charCodeAt(k) !== 40) {
+    const from = k;
+    while (k < n && isWord(after.charCodeAt(k))) k++;
+    if (k === from) return false;
+    space();
+    return after.startsWith('=>', k);
+  }
+  let depth = 0;
+  for (; k < n; k++) {
+    const c = after.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) depth++;
+    else if ((c === 41 || c === 93 || c === 125) && --depth === 0) break;
+  }
+  if (k >= n) { const last = after.charCodeAt(n - 1); return last === 40 || last === 44; }   // the list goes on
+  k++;
+  space();
+  if (after.startsWith('=>', k)) return true;
+  return after.charCodeAt(k) === 58 && after.indexOf('=>', k) > 0;   // ): T =>
 }
 
 /** True when the quotes before `at` are closed, each kind: what stands there is not in a string. */
@@ -731,7 +769,8 @@ function listed(code: string, L: string, st: Listing, name: string): number {
 
 /**
  * The lines (from 0) of a file on which `name` is declared as a constant, a variable, a member that holds a value or
- * something a function takes, each followed by 1 for a member of a class and 0 for the rest.
+ * something a function takes, each followed by 1 for a member of a class, 2 for a function given to a name reached
+ * through a dot, and 0 for the rest.
  */
 export function assigned(lines: string[], lang: Language, name: string): number[] {
   const out: number[] = [];
@@ -779,7 +818,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     const code = blank(raw, lang);
     const first = /^\s*([\w$]+)/.exec(code);
     const head = first ? first[1] : '';
-    let tried = 0;
+    let tried = 0, hand = false;
     for (let at = code.indexOf(name); at >= 0 && tried < 8; at = code.indexOf(name, at + 1)) {
       const end = at + name.length;
       const php = L === 'PHP' && at > 0 && code.charCodeAt(at - 1) === 36;   // $name: the sign is not of the name
@@ -813,7 +852,6 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       else if (go && before.length === 0 && /^\s/.test(code) && code.charCodeAt(end) <= 32 && !lang.keywords.has(name) && /^(func\b.*|chan\b.*|[*\[\]\w.]+(\{\})?(\s+`[^`]*`)?)$/.test(after)) is = member = true;   // a field of a struct: Name string
       else if (word.length > 0 && MEMBER.has(word) && /^[\s\w]*$/.test(before) && /^([:=;!?]|$)/.test(after) && !(a0 === 61 && (a1 === 61 || a1 === 62))) is = member = true;   // private NAME: T
       else if (ts && before.length === 0 && /^\s/.test(code) && /^[?!]?:\s.*;$/.test(after)) is = member = true;   // NAME: T;  NAME?: T;
-      else if ((ts || L === 'Lua') && handed(ts, lead, after)) is = member = true;   // mod.NAME = function (…), function mod.NAME(…)
       else if (L === 'Rust' && /^pub(\([a-z]+\))?$/.test(lead) && a0 === 58) is = member = true;   // pub NAME: T,
       else if (typed && (!NO_CALL.has(head) || head === 'for' || head === 'foreach' || head === 'catch' || head === 'using') && /^[\s\w<>,.:\[\]?(*&}]*$/.test(before)) {
         const one = /^(=(?![=>])|;|\[|\{\s*(get|set|init)\b)/.test(after);
@@ -841,12 +879,18 @@ export function assigned(lines: string[], lang: Language, name: string): number[
         const took = wrapped(lines, lang, typed, i, code, at, name, seen);   // a list of what a function takes, over several lines
         if (took > 0) { is = true; member = took === 2; inner = took === 3; }
       }
-      if (!is) continue;
+      if (!is) {
+        // mod.NAME = function (…), function mod.NAME(…): counts when nothing else on the line declares the name
+        if (!hand && (ts || L === 'Lua') && handed(ts, lead, after)) hand = true;
+        continue;
+      }
+      hand = false;
       if (byValue && !member && !inner) valued = true;   // declared here: a value given further down only changes it
       if (!member && /\b(private|public|protected|internal|fileprivate|readonly|lateinit)\b[^(),;=]*$/.test(before)) member = true;   // private final String NAME; private val NAME
       out.push(i, member ? 1 : 0);
       break;
     }
+    if (hand) out.push(i, 2);
   }
   return out;
 }

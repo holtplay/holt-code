@@ -2109,10 +2109,18 @@ export class App {
     // Reached through a dot it is a member, when any is; alone, it is not one, when any is not.
     const given = this.given, inFile: Named[] = [], others: Named[] = [];
     this.given = [];
-    let asked: Named | null = null;
+    // A function given to a name through a dot (mod.name = function) is kept apart: it counts only when the name
+    // is declared nowhere, since it may as well be something put in the place of what is declared elsewhere.
+    const handedHere: Named[] = [], handedFar: Named[] = [];
+    let asked: Named | null = null, askedHanded = false;
     for (let i = 0; i < given.length; i++) {
       const s = given[i];
-      if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
+      const same = root.path + '/' + index.files[s.file] === from.path;
+      if (s.handed) {
+        if (!same) handedFar.push(s);
+        else if (s.line === from.line) askedHanded = true;
+        else handedHere.push(s);
+      } else if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
       else if (s.line === from.line) asked = s;
       else inFile.push(s);
     }
@@ -2148,6 +2156,15 @@ export class App {
         for (let i = 0; i < far.length; i++) this.named.push(far[i]);
         this.rankNames();
       } else if (asked) this.closePalette();   // the line declares it, as the other kind, and nothing else does
+      else {
+        const h = nearest(handedHere, true);
+        if (h) this.goTo(index.files[h.file], h.line);
+        else if (handedFar.length === 1) this.goTo(index.files[handedFar[0].file], handedFar[0].line);
+        else if (handedFar.length > 1) {
+          for (let i = 0; i < handedFar.length; i++) this.named.push(handedFar[i]);
+          this.rankNames();
+        } else if (askedHanded) this.closePalette();
+      }
       return;
     }
     if (count === 1 && one) this.goTo(index.files[one.file], one.line);
