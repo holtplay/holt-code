@@ -14,6 +14,8 @@ export interface Sym {
   parent: number;
   /** An arrow given to a name with a dot in it (exports.name = () => …), not a declaration written out. */
   arrow?: boolean;
+  /** Inside a function given to `module.exports` at the margin: listed in its file, but no declaration to go to. */
+  held?: boolean;
 }
 
 /** A type has members, a group (a namespace) has declarations, a function has neither worth listing. */
@@ -120,6 +122,8 @@ interface Found {
   name: string;
   kind: number;
   arrow?: boolean;
+  /** A function written out and given to `module.exports` at the margin. */
+  whole?: boolean;
 }
 
 interface Open {
@@ -130,6 +134,7 @@ interface Open {
   inner: number;
   index: number;
   line: number;
+  whole: boolean;
 }
 
 /** Words with brackets of their own that may stand anywhere in a declaration. */
@@ -278,12 +283,14 @@ function assigned(s: string, at: number, lang: Language, bare: boolean): Found |
   }
   if (s.charCodeAt(q) !== 61 || s.charCodeAt(q + 1) === 61 || s.charCodeAt(q + 1) === 62) return null;
   let rest = s.slice(q + 1).trim();
-  if (startsWord(rest, 'function')) return { col: at, name, kind: CALL };
+  // A function given to `module.exports` at the margin may be the whole file: what it holds stays listed, under it.
+  const whole = js && at === 0 && name === 'module.exports';
+  if (startsWord(rest, 'function')) return whole ? { col: at, name, kind: GROUP, whole: true } : { col: at, name, kind: CALL };
   if (!js) return null;
   if (startsWord(rest, 'class')) return { col: at, name, kind: TYPE };
   if (startsWord(rest, 'async')) {
     rest = rest.slice(5).trim();
-    if (startsWord(rest, 'function')) return { col: at, name, kind: CALL };
+    if (startsWord(rest, 'function')) return whole ? { col: at, name, kind: GROUP, whole: true } : { col: at, name, kind: CALL };
   }
   // Without `const`, only `a.b = …` is a declaration, and with an arrow only at the margin: further in it is as often
   // a stand-in put in place for a while. What such an arrow holds stays listed, under it: it may be the whole file.
@@ -594,10 +601,11 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     if (!again) {
       const sym: Sym = { line: i, col: f.col, name: f.name, depth: open.length, parent };
       if (f.arrow) sym.arrow = true;
+      if (open.some((o) => o.whole)) sym.held = true;
       out.push(sym);
     }
     if (f.kind === CALL) lastCall = out.length - 1;
-    open.push({ indent, kind: f.kind, name: f.name, inner: -1, index: out.length - 1, line: i });
+    open.push({ indent, kind: f.kind, name: f.name, inner: -1, index: out.length - 1, line: i, whole: f.whole === true });
   }
   return out;
 }
