@@ -793,6 +793,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     }
     if (byValue && valued && (HEADER.test(raw) || /^\s*[\w.:-]+\s*\(\)\s*\{/.test(raw))) valued = false;   // another function starts
     if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
+    if (ts && through && ((/^[A-Za-z_$]/.test(raw) && !/^[\w$.]+\.prototype\b/.test(raw)) || /^\s*(?:[\w$.]+\s*=\s*|export\s+|default\s+|abstract\s+|return\s+)*class\b/.test(raw))) through = false;   // another class, or another statement of the file
     if (lists && remark) {   // inside a comment of several lines that began in a list: no name is read there
       const shut = raw.indexOf('*/');
       if (shut >= 0) {   // */ C,
@@ -818,7 +819,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     const code = blank(raw, lang);
     const first = /^\s*([\w$]+)/.exec(code);
     const head = first ? first[1] : '';
-    let tried = 0, hand = false;
+    let tried = 0, hand = false, mine = false;
     for (let at = code.indexOf(name); at >= 0 && tried < 8; at = code.indexOf(name, at + 1)) {
       const end = at + name.length;
       const php = L === 'PHP' && at > 0 && code.charCodeAt(at - 1) === 36;   // $name: the sign is not of the name
@@ -882,15 +883,20 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       if (!is) {
         // mod.NAME = function (…), function mod.NAME(…): counts when nothing else on the line declares the name
         if (!hand && (ts || L === 'Lua') && handed(ts, lead, after)) hand = true;
+        // this.NAME = …: the first in its class stands for the member, when the class declares none
+        if (!hand && ts && !through && value && lead === 'this.' && after.indexOf('this.' + name) < 0) hand = mine = true;   // not this.NAME = this.NAME.bind(this)
         continue;
       }
-      hand = false;
+      hand = mine = false;
       if (byValue && !member && !inner) valued = true;   // declared here: a value given further down only changes it
       if (!member && /\b(private|public|protected|internal|fileprivate|readonly|lateinit)\b[^(),;=]*$/.test(before)) member = true;   // private final String NAME; private val NAME
       out.push(i, member ? 1 : 0);
       break;
     }
-    if (hand) out.push(i, 2);
+    if (hand) {
+      out.push(i, 2);
+      if (mine) through = true;
+    }
   }
   return out;
 }
