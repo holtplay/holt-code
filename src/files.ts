@@ -378,7 +378,8 @@ function snippet(rel: string, line: number, text: string, start: number, at: num
   while (first < at && (text.charCodeAt(first) === 32 || text.charCodeAt(first) === 9)) first++;
   const cut = at - first > 40;
   const from = cut ? at - 24 : first;
-  const shown = text.slice(from, Math.min(end, from + 240)).replace(/[\t\r]/g, ' ');
+  // A copy of its own: a part cut from the file's text would keep all of that text for as long as the result is kept.
+  const shown = (' ' + text.slice(from, Math.min(end, from + 240))).slice(1).replace(/[\t\r]/g, ' ');
   return { path: rel, line, col: at - start, text: (cut ? '…' : '') + shown, at: at - from + (cut ? 1 : 0) };
 }
 

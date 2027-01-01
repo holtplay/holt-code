@@ -203,6 +203,9 @@ interface MenuItem { label: string; id: number }
 
 const SESSION_TABS = 30;
 const HITS_MAX = 300;
+const HITS_NEAR = 100;   // this near the end of what was found, the search reads on
+const HITS_ALL = 100000;   // and to the end, no more than this
+const HITS_A_FILE = 20;
 const NAMES_MAX = 300000;
 const PALETTE_ROWS = 12;
 
@@ -327,6 +330,8 @@ export class App {
   private index: ProjectFiles | null = null;
   /** How many files of the index the search has read. */
   private scanned = 0;
+  private hitsToEnd = false;   // End was pressed in the search: it reads to the end, and the last result is the one chosen
+  private hitsCut = false;   // a file held more than is read of one file: the count is of what was read
   private rankedAt = 0;
   /** What the files of the project declare, as far as they have been read: `namedFiles` of the index's files. */
   private named: Named[] = [];
@@ -1841,6 +1846,7 @@ export class App {
     this.hitScroll = 0;
     this.hitTurn = 0;
     this.scanned = 0;
+    this.hitsToEnd = this.hitsCut = false;
     if (this.palette === 'files') this.rank();
     if (this.palette === 'symbols') this.rankSymbols();
     if (this.palette === 'names') this.rankNames();
@@ -2041,8 +2047,22 @@ export class App {
   }
 
   private searching(): boolean {
-    return this.palette === 'search' && !!this.index && this.query.length >= 2 && this.hits.length < HITS_MAX
-      && !(this.index.done && this.scanned >= this.index.files.length);
+    // Past the first lot, not with the bar in hand: it would shrink under the pointer. What is wanted then is read when it
+    // is let go. A list made anew meanwhile is read as any first lot is.
+    return this.palette === 'search' && !!this.index && this.query.length >= 2 && this.hits.length < this.hitsWanted()
+      && !this.searchedAll() && !(this.drag === 'hitBar' && this.hits.length >= HITS_MAX);
+  }
+
+  /** True when every file of the project was looked through for what is sought. */
+  private searchedAll(): boolean {
+    return !!this.index && this.index.done && this.scanned >= this.index.files.length;
+  }
+
+  /** How many results the search reads up to: a first lot, and a lot more whenever the list is shown or chosen near its end. */
+  private hitsWanted(): number {
+    if (this.hitsToEnd) return HITS_ALL;
+    const seen = Math.max(this.hitScroll + PALETTE_ROWS, this.hitPick + 1);
+    return HITS_MAX * Math.max(1, Math.ceil((seen + HITS_NEAR) / HITS_MAX));
   }
 
   /** A few milliseconds of the palette's background work per frame: listing the project, then reading it. */
@@ -2057,7 +2077,15 @@ export class App {
     }
     const q = this.findCase ? this.query : fold(this.query);
     while (this.searching() && this.scanned < index.files.length && Date.now() < deadline) {
-      for (const hit of searchFile(index.root, index.files[this.scanned++], q, 20, this.findCase, this.findWord)) this.hits.push(hit);
+      // One more than is kept is asked for, to know that the file holds more.
+      const found = searchFile(index.root, index.files[this.scanned++], q, HITS_A_FILE + 1, this.findCase, this.findWord);
+      for (let k = 0; k < found.length && k < HITS_A_FILE; k++) this.hits.push(found[k]);
+      if (found.length > HITS_A_FILE) this.hitsCut = true;
+      if (this.hitsToEnd && found.length > 0) {
+        this.hitPick = this.hits.length - 1;
+        this.hitScroll = Math.max(0, this.hits.length - PALETTE_ROWS);
+        this.hitTurn = 0;
+      }
     }
     if (this.palette === 'names') {
       while (this.naming() && this.namedFiles < index.files.length && Date.now() < deadline) {
@@ -2376,7 +2404,7 @@ export class App {
     L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
 
     const ty = this.uiTop(b.y, b.inputH, FONT_UI);
-    const count = search && this.query.length >= 2 ? `${this.hits.length}${this.hits.length >= HITS_MAX ? '+' : ''}` : '';
+    const count = search && this.query.length >= 2 ? `${this.hits.length}${this.hitsCut || (this.hits.length >= HITS_MAX && !this.searchedAll()) ? '+' : ''}` : '';
     const countW = count ? L.measure(FONT_UI, count) + this.px(10) : 0;
     // The search has find's two choices at the end of its field, and the count before them.
     const end = search ? this.findChoice(1, true).x : b.x + b.w - this.px(8);
@@ -2466,7 +2494,9 @@ export class App {
 
   /** Show the list from a row on; the row chosen stays in sight, and the file shows what is chosen. */
   private scrollHits(to: number): void {
+    const from = this.hitScroll;
     this.hitScroll = Math.max(0, Math.min(Math.max(0, this.hits.length - PALETTE_ROWS), to));
+    if (this.hitScroll !== from) this.hitsToEnd = false;   // moved away from the end: the list stays where it was put
     const pick = Math.max(this.hitScroll, Math.min(this.hitScroll + PALETTE_ROWS - 1, this.hitPick));
     if (pick !== this.hitPick && this.palette === 'symbols' && this.hits[pick]) this.showLine(this.hits[pick].line + 1);
     this.hitPick = pick;
@@ -3275,6 +3305,7 @@ export class App {
         return;
       }
       const at = this.palette === 'line' ? -1 : this.hitAt(x, y);
+      if (at >= 0) this.hitsToEnd = false;   // the pointer is on a row: the rows stay under it
       const choice = this.palette !== 'search' ? 0 : this.inRect(this.findChoice(1), x, y) ? 1 : this.inRect(this.findChoice(2), x, y) ? 2 : 0;
       if (kind === POINTER_MOVE) {
         this.hoverFind = choice;
@@ -3515,6 +3546,7 @@ export class App {
       // A row, as many rows as are in sight, or all the way: a long list is not gone down one row at a time.
       const by = name === 'ArrowDown' ? 1 : name === 'ArrowUp' ? -1 : name === 'PageDown' ? PALETTE_ROWS : name === 'PageUp' ? -PALETTE_ROWS : name === 'End' ? this.hits.length : -this.hits.length;
       this.hitPick = Math.max(0, Math.min(this.hits.length - 1, this.hitPick + by));
+      this.hitsToEnd = name === 'End' && this.palette === 'search';   // the end of what the project holds, not of what was read so far
       this.keepHitInView();
       if (this.palette === 'symbols' && this.hits[this.hitPick]) this.showLine(this.hits[this.hitPick].line + 1);
     } else {
