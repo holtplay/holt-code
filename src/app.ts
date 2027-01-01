@@ -2073,6 +2073,7 @@ export class App {
     while (a > 0 && isWordCode(text.charCodeAt(a - 1))) a--;
     const c = a > 0 ? text.charCodeAt(a - 1) : 0;
     if (c === 46) return text.charCodeAt(a - 2) !== 46;   // a.name, but not ...name or 0..name
+    if (c === 35 && a > 1 && text.charCodeAt(a - 2) === 46) return true;   // a.#name
     return c === 64 || (c === 62 && text.charCodeAt(a - 2) === 45) || (c === 58 && text.charCodeAt(a - 2) === 58);   // @name, a->name, a::name
   }
 
@@ -2128,6 +2129,7 @@ export class App {
       const s = given[i];
       const same = root.path + '/' + index.files[s.file] === from.path;
       if ((s.own || s.field) && !from.member) continue;   // this.name = … and a member of a class say nothing of a name that stands alone
+      if (s.hidden && !(this.doc && this.doc.path === from.path && (this.doc.lines[from.line] ?? '').indexOf('#' + s.name) >= 0)) continue;   // #name is asked after only where #name is written
       if (s.field && same && s.line === from.line && this.doc && this.doc.path === from.path && twice(this.doc.lines[s.line] ?? '', s.name)) continue;   // name = Other.name: the press may be on either
       if (s.own) {   // after every function given to the name, here or in another file
         if (!same) ownFar.push(s);
@@ -2161,9 +2163,9 @@ export class App {
       // (A member written bare in its class gives way to a function or a method of that name, wherever that is.)
       let v = nearest(fit(count > 0 ? inFile.filter((s) => !s.field) : inFile), from.member);
       if (v && from.member && !askedOwn) {
-        // The class asked in gives the member itself, below a class further up that declares one of that name.
+        // The class asked in gives the member itself, below a class further up that has one of that name written bare.
         const o = nearest(ownHere, false);
-        if (o && v.line < o.line) v = o;
+        if (o && v.field && v.line < o.line) v = o;
       }
       if (v) { this.goTo(index.files[v.file], v.line); return; }
     }
