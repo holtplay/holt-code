@@ -555,7 +555,19 @@ function isLabel(s: string, from: number): boolean {
 /** A line that ends by opening what the lines after it are in. */
 const OPENS = /(?:[{(\[:]|=>|\bdo|\bthen|\bfunction\s*\([^()]*\)|\|[^|]*\|)\s*$/;
 /** A line that starts another side of a choice: what it holds stands for what the side before it holds. */
-const CHOICE = /^(?:\{\s*$|\}?\s*(?:else|elif|elsif|elseif|except|catch|finally|rescue|ensure|when|case|default)\b)/;
+const CHOICE = /^(?:(?:\{|then|do)\s*$|\}?\s*(?:else|elif|elsif|elseif|except|catch|finally|rescue|ensure|when|in|case|default)\b)/;
+
+/** A line that closes a bracket opened on a line before it: the end of what that line began, not a beginning. */
+function closesEarlier(s: string, from: number): boolean {
+  if (s.charCodeAt(from) === 125) return false;   // after the end of a block it begins another
+  let depth = 0;
+  for (let k = from; k < s.length; k++) {
+    const c = s.charCodeAt(k);
+    if (c === 40) depth++;
+    else if (c === 41 && --depth < 0) return true;
+  }
+  return false;
+}
 
 function declarations(lines: string[], lang: Language, sp: Spec, header: boolean): Sym[] {
   const code = mask(lines, lang, true);
@@ -591,8 +603,9 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     const c = s.charCodeAt(from);
     if (sp.brace && (c === 35 || isLabel(s, from))) continue;   // #if, public: and out: stand at the margin wherever they are
     // A line less deep that opens something else ends what held that function: the next of its name is another. A line
-    // that opens nothing (the end of a text over several lines, a closing bracket) or the other side of a choice does not.
-    if (lastCall >= 0 && indent < lastCallIndent && OPENS.test(s) && !CHOICE.test(s.slice(from))) lastCall = -1;
+    // that opens nothing (the end of a text over several lines, a closing bracket), the other side of a choice, or the end
+    // of what a choice is made on, written over several lines, does not.
+    if (lastCall >= 0 && indent < lastCallIndent && OPENS.test(s) && !CHOICE.test(s.slice(from)) && !closesEarlier(s, from)) lastCall = -1;
     // A line no deeper than a declaration ends it, unless it only closes or opens a bracket of that declaration.
     const bracket = c === 123 || c === 125 || c === 41 || c === 93 || c === 62;
     while (open.length > 0 && (open[open.length - 1].indent > indent || (open[open.length - 1].indent === indent && !bracket))) open.pop();
