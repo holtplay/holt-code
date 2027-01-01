@@ -59,44 +59,96 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
 
 // ---- where a constant or a variable is given its name ---------------------------------------------------------------
 // The list of what a file declares leaves these out (they would bury the functions and types), but a name pressed in
-// the code is as often one of them. They are found by how the line is written, not by reading the language.
+// the code is as often one of them. They are found by how the line is written, not by reading the language: what is
+// found is mostly right, and not all that is there is found.
 
 /** Words after which a name is being declared, by language. */
 const DECLARING: Record<string, string> = {
   'TypeScript': 'const let var',
-  'Rust': 'const static let mut',
+  'Rust': 'const static let',
   'Go': 'const var',
   'Java / Kotlin': 'val var',
-  'C#': 'var const',
-  'Swift': 'let var case',
+  'C#': 'var',
+  'Swift': 'let var',
   'Lua': 'local',
-  'WGSL / GLSL': 'let var const override uniform varying attribute in out',
+  'WGSL / GLSL': 'let var const override',
   'PHP': 'const',
   'Shell': 'local export readonly declare',
-  'C / C++': '',
+  'C / C++': 'auto',
 };
 /** Languages where a declaration is the type, then the name. */
 const TYPED = new Set(['C / C++', 'Java / Kotlin', 'C#', 'WGSL / GLSL']);
 /** Languages where giving a name a value for the first time is what declares it. */
 const BY_VALUE = new Set(['Python', 'Ruby', 'Lua', 'Shell', 'PHP', 'Makefile']);
+/** Languages where what a function takes is written name first, with a colon before its type. */
+const COLON = new Set(['Java / Kotlin', 'WGSL / GLSL', 'Swift']);
+/** Languages where a method starts as a call does: `name(…) {`. */
+const METHODS = new Set(['TypeScript', 'C / C++', 'Java / Kotlin', 'C#', 'WGSL / GLSL', 'PHP']);
 /** Words that stand before a member of a class and say how it may be used. */
 const MEMBER = new Set('private public protected internal static readonly declare abstract override final const volatile transient lazy weak unowned fileprivate open mutable var val let lateinit'.split(' '));
+/** Those of them that only a member of a class has. */
+const ACCESS = new Set('private public protected internal fileprivate readonly lateinit'.split(' '));
+/** Words that start a statement, or stand before a bracket that is no list of what a function takes. */
+const NO_CALL = new Set('if for while switch catch return else do with elif unless until foreach lock using when match and or not in is new throw typeof sizeof await yield assert print case guard delete goto co_return co_yield typedef nameof select defer go'.split(' '));
+const HEADER = /^\s*(?:(?:export|default|async|pub(?:\([a-z]+\))?|static|private|public|protected|internal|fileprivate|override|open|final|abstract|virtual|inline|extern|unsafe|const|local|suspend|mutating|required|convenience|@\w+)\s+)*(?:(?:function|fn|func|fun|def)\b|init\s*\()/;
 const sets: Record<string, Set<string>> = {};
 
 function isWord(c: number): boolean {
   return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c >= 128;
 }
 
-/** True when the text before a name is a declaration that has come to its next name: `let a = f(1, 2), `. */
-function together(before: string, words: Set<string>): boolean {
+/** A line with what its strings hold and its comments turned to spaces, so that only code is looked at. */
+function blank(line: string, lang: Language): string {
+  const n = line.length;
+  let out = '', i = 0;
+  while (i < n) {
+    const c = line.charCodeAt(i);
+    if (c === 34 || c === 39 || c === 96) {
+      let j = i + 1;
+      while (j < n && line.charCodeAt(j) !== c) j += line.charCodeAt(j) === 92 ? 2 : 1;
+      if (j >= n && c === 39) { out += ' '; i++; continue; }   // an apostrophe by itself: a lifetime, not a string
+      out += line[i] + ' '.repeat(Math.max(0, Math.min(j, n) - i - 1)) + (j < n ? line[j] : '');
+      i = j + 1;
+      continue;
+    }
+    if (c === 47 && line.charCodeAt(i + 1) === 42 && lang.block.length > 0) {
+      const e = line.indexOf('*/', i + 2);
+      if (e < 0) return out;
+      out += ' '.repeat(e + 2 - i);
+      i = e + 2;
+      continue;
+    }
+    for (let m = 0; m < lang.line.length; m++) {
+      const mark = lang.line[m];
+      // A # is a comment only at the start of a word ($#, ${#x} and a#b are not).
+      if (line.startsWith(mark, i) && (mark !== '#' || i === 0 || line.charCodeAt(i - 1) <= 32)) return out;
+    }
+    out += line[i];
+    i++;
+  }
+  return out;
+}
+
+/** The last word of a text, or ''. */
+function lastWord(text: string): string {
+  let w = text.length;
+  while (w > 0 && isWord(text.charCodeAt(w - 1))) w--;
+  return text.slice(w);
+}
+
+/**
+ * True when the text before a name is a declaration that has come to another of its names: `let a = f(1, 2), `.
+ * `values` says whether a name may follow a value (JavaScript) or all names stand before the one `=` (Lua, Go).
+ */
+function together(before: string, words: Set<string>, values: boolean): boolean {
   const m = /^\s*(?:export\s+)?([A-Za-z]+)\s/.exec(before);
   if (!m || !words.has(m[1])) return false;
   let depth = 0;
   for (let k = m[0].length; k < before.length; k++) {
     const c = before.charCodeAt(k);
-    if (c === 40 || c === 91 || c === 123) depth++;
-    else if (c === 41 || c === 93 || c === 125) depth--;
-    else if (c === 59) return false;
+    if (c === 40 || c === 91 || c === 123 || c === 60) depth++;
+    else if (c === 41 || c === 93 || c === 125 || (c === 62 && before.charCodeAt(k - 1) !== 61)) depth--;
+    else if (c === 59 || (c === 61 && !values)) return false;
   }
   return depth === 0;
 }
@@ -104,112 +156,164 @@ function together(before: string, words: Set<string>): boolean {
 /** True when a name stands among those a value is taken apart into: `const { a, NAME } =`, `let [NAME, b] =`, `{ a: NAME }`. */
 function unpacked(before: string, after: string): boolean {
   const m = /\b(?:const|let|var)\s*[{\[]/.exec(before);
-  if (!m || /[=;]/.test(before.slice(m.index + m[0].length).replace(/=[^,}\]]*/g, ''))) return false;
-  const last = before.charCodeAt(before.length - 1);
-  if (last !== 123 && last !== 91 && last !== 44 && last !== 58) return false;
-  return /^([,}\]=]|$)/.test(after) && !/^=[=>]/.test(after);
-}
-
-const HEADER = /^\s*(?:(?:export|default|async|pub(?:\([a-z]+\))?|static|private|public|protected|internal|override|open|final|abstract|virtual|inline|extern|unsafe|const|local|suspend|mutating|@\w+)\s+)*(?:function\b|fn\b|func\b|fun\b|def\b)/;
-const NO_CALL = new Set('if for while switch catch return else do with elif unless until foreach lock using when match and or not in is new throw typeof sizeof await yield assert print case'.split(' '));
-
-/** True when a name is one a function takes, on the line that starts the function: `function f(a, NAME: T) {`. */
-function parameter(lang: Language, typed: boolean, before: string, after: string, word: string, line: string): boolean {
-  const open = before.indexOf('(');
-  if (open < 0) return false;
-  // The brackets opened before the name are still open: it is not inside a call that is a default value.
-  let depth = 0;
-  for (let k = open; k < before.length; k++) {
+  if (!m) return false;
+  let depth = 1, value = false;
+  for (let k = m.index + m[0].length; k < before.length; k++) {
     const c = before.charCodeAt(k);
-    if (c === 40) depth++;
-    else if (c === 41) depth--;
-    else if (c === 61 && before.charCodeAt(k + 1) !== 62) return false;   // past a default value, which may use any name
+    if (c === 123 || c === 91 || c === 40) depth++;
+    else if (c === 125 || c === 93 || c === 41) { if (--depth === 0) return false; }
+    else if (c === 61 && depth === 1) value = true;   // a value to fall back on, which may use any name
+    else if (c === 44 && depth === 1) value = false;
   }
-  if (depth < 1) return false;
-  const end = line.trimEnd();
-  const last = end.charCodeAt(end.length - 1);
-  let header = HEADER.test(line);
-  if (!header) {
-    // A method, or a function of a language that names the type first: words, a name, the bracket; and the line ends
-    // as the start of a body does.
-    const m = /^\s*(?:[\w$<>\[\],.*&:~?]+\s+)*[*&]*([\w$~]+)\s*(?:<[^>()]*>)?\($/.exec(before.slice(0, open + 1));
-    if (!m || NO_CALL.has(m[1]) || lang.keywords.has(m[1])) return false;
-    const first = /^\s*([\w$]+)/.exec(line);
-    if (first && (NO_CALL.has(first[1]) || first[1] === 'return')) return false;
-    if (last !== 123 && !(typed && last === 41 && depth === 1 && /^[\s\w,*&\[\]<>.:=]*\)$/.test(after))) return false;
-    if (depth !== 1) return false;
-    header = true;
-  }
-  const prev = before.charCodeAt(before.length - 1);
-  if (lang.name === 'Swift') return after.charCodeAt(0) === 58 && (prev === 40 || prev === 44 || word.length > 0);   // NAME: T, label NAME: T
-  if (typed) {
-    // int NAME, const char *NAME, label NAME: T
-    const starred = prev === 42 || prev === 38;
-    if (!(word.length > 0 && !NO_CALL.has(word)) && !starred) return false;
-    return /^([,)\[:]|=(?![=>]))/.test(after);
-  }
-  // NAME, NAME: T, NAME int, *NAME, ...NAME, mut NAME
-  const lead = word === 'mut' || word === 'self' ? before.slice(0, before.length - word.length).trimEnd() : before;
-  const p = lead.charCodeAt(lead.length - 1);
-  if (!(p === 40 || p === 44 || p === 42 || (p === 46 && lead.endsWith('...')) || p === 38) || (word.length > 0 && word !== 'mut')) return false;
-  if (lang.name === 'Go') return /^([,)]|[\w*\[.]|\.\.\.)/.test(after);
-  return /^([,):?]|=(?![=>])|$)/.test(after);
+  if (value) return false;
+  const last = before.charCodeAt(before.length - 1);
+  if (last !== 123 && last !== 91 && last !== 44 && last !== 58 && !before.endsWith('...')) return false;
+  return /^([,}\]]|=(?![=>])|$)/.test(after);
 }
 
 /**
- * The lines (from 0) of a file on which `name` is declared as a constant, a variable or a member that holds a value,
- * each followed by 1 for a member and 0 for the rest.
+ * What a function takes, on the line that starts the function: `function f(a, NAME: T) {`. 0 when the name is not
+ * that, 1 when it is, 2 when it is also made a member of the class (`constructor(private NAME: T)`).
+ */
+function parameter(lang: Language, typed: boolean, code: string, before: string, after: string): number {
+  const open = before.indexOf('(');
+  if (open < 0) return 0;
+  // Where the name stands among the brackets: inside the first list (for Go also the second, after what the function
+  // belongs to), directly, and not in a value to fall back on.
+  let depth = 0, lists = 0, value = false;
+  for (let k = open; k < before.length; k++) {
+    const c = before.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) depth++;
+    else if (c === 41 || c === 93 || c === 125) { if (--depth === 0) lists++; }
+    else if (depth === 1 && c === 61 && before.charCodeAt(k + 1) !== 62 && before.charCodeAt(k + 1) !== 61) value = true;
+    else if (depth === 1 && c === 44) value = false;
+  }
+  const go = lang.name === 'Go';
+  if (depth !== 1 || value || lists > (go && /^\s*func\s*\($/.test(before.slice(0, open + 1)) ? 1 : 0)) return 0;
+  if (!HEADER.test(code)) {
+    if (!METHODS.has(lang.name)) return 0;
+    // A method, or a function of a language that names the type first: words, a name, the bracket; and the line ends
+    // as the start of a body does.
+    const m = /^\s*(?:[\w$<>\[\],.*&:~?]+\s+)*[*&]*([\w$~:]+)\s*(?:<[^>()]*>)?\($/.exec(before.slice(0, open + 1));
+    if (!m || NO_CALL.has(m[1]) || (lang.keywords.has(m[1]) && m[1] !== 'constructor')) return 0;
+    const first = /^\s*([\w$]+)/.exec(code);
+    if (first && NO_CALL.has(first[1])) return 0;
+    const end = code.trimEnd();
+    if (typed) { if (!/(\)|\{|,|\)\s*(const|override|noexcept|final)\s*\{?|\)\s*throws [\w., ]+\{?|\)\s*:.*)$/.test(end) || end.endsWith(';')) return 0; }
+    else if (!/\)\s*(:\s*[^={]+)?\s*\{$/.test(end) || /\bfunction\b|=>/.test(code)) return 0;
+  }
+  // What stands before the name, less the marks and words that may: ...NAME, *NAME, &NAME, mut NAME, private NAME.
+  let lead = before, member = false;
+  for (;;) {
+    const w = lastWord(lead);
+    if (w === 'mut' || w === 'vararg' || w === 'inout' || w === 'ref' || w === 'out' || w === 'final') lead = lead.slice(0, lead.length - w.length).trimEnd();
+    else if (lang.name === 'TypeScript' && MEMBER.has(w)) { lead = lead.slice(0, lead.length - w.length).trimEnd(); member = true; }
+    else if (lang.name === 'Java / Kotlin' && (w === 'val' || w === 'var' || ACCESS.has(w))) { lead = lead.slice(0, lead.length - w.length).trimEnd(); member = member || w === 'val' || w === 'var'; }
+    else break;
+  }
+  const word = lastWord(lead);
+  let bare = lead;
+  while (bare.endsWith('...') || bare.endsWith('*') || bare.endsWith('&')) bare = bare.slice(0, bare.endsWith('...') ? -3 : -1).trimEnd();
+  const p = bare.charCodeAt(bare.length - 1);
+  const first = p === 40 || p === 44;   // nothing but marks between the bracket or the comma and the name
+  const is = member ? 2 : 1;
+  if (COLON.has(lang.name) && after.charCodeAt(0) === 58) return first || (lang.name === 'Swift' && word.length > 0) ? is : 0;   // NAME: T, label NAME: T
+  if (typed || lang.name === 'PHP') {
+    // int NAME, const char *NAME, List<T> NAME, T[] NAME
+    const type = (word.length > 0 && !NO_CALL.has(word)) || (bare !== lead && lastWord(bare).length > 0) || /[\w?](>+|\[\])\??$/.test(lead);
+    if (type) return /^([,)\[]|=(?![=>]))/.test(after) ? is : 0;
+    if (typed) return 0;
+  }
+  if (!first || word.length > 0) return 0;
+  if (go) return /^([,)]|[\w*\[.(])/.test(after) ? is : 0;
+  return /^([,):?]|=(?![=>])|$)/.test(after) ? is : 0;
+}
+
+/**
+ * The lines (from 0) of a file on which `name` is declared as a constant, a variable, a member that holds a value or
+ * something a function takes, each followed by 1 for a member of a class and 0 for the rest.
  */
 export function assigned(lines: string[], lang: Language, name: string): number[] {
   const out: number[] = [];
+  if (name.length === 0) return out;
   const words = sets[lang.name] ?? (sets[lang.name] = new Set((DECLARING[lang.name] ?? '').split(' ').filter((w) => w.length > 0)));
   const typed = TYPED.has(lang.name), byValue = BY_VALUE.has(lang.name);
-  const go = lang.name === 'Go';
+  const L = lang.name, go = L === 'Go', ts = L === 'TypeScript';
   let group = false;   // Go: inside const ( … ) or var ( … )
-  let valued = false;   // a first value has been seen: the later ones only change it
+  let valued = false;   // a first value has been seen in this function: the later ones only change it
+  let through = false;   // and one given through self in this class
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
+    const raw = lines[i];
     if (go) {
-      if (/^(const|var)\s*\($/.test(line.trimEnd())) { group = true; continue; }
-      if (group && line.charCodeAt(0) === 41) group = false;
+      if (/^\s*(const|var)\s*\($/.test(raw.trimEnd())) { group = true; continue; }
+      if (group && /^\s*\)/.test(raw)) group = false;
     }
-    let at = line.indexOf(name);
-    if (at < 0) continue;
-    const start = line.trimStart();
-    if (lang.line.some((m) => start.startsWith(m)) || start.startsWith('*') || start.startsWith('/*')) continue;
-    for (; at >= 0; at = line.indexOf(name, at + 1)) {
+    if (byValue && valued && (HEADER.test(raw) || /^\s*[\w.:-]+\s*\(\)\s*\{/.test(raw))) valued = false;   // another function starts
+    if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
+    if (raw.indexOf(name) < 0) continue;
+    const start = raw.trimStart();
+    if (start.startsWith('*') || start.startsWith('/*')) continue;   // the inside of a comment of several lines
+    if (L === 'PHP' && new RegExp('\\bdefine\\(\\s*[\'"]' + name.replace(/\$/g, '\\$') + '[\'"]').test(raw)) { out.push(i, 0); continue; }
+    const code = blank(raw, lang);
+    const first = /^\s*([\w$]+)/.exec(code);
+    const head = first ? first[1] : '';
+    let tried = 0;
+    for (let at = code.indexOf(name); at >= 0 && tried < 8; at = code.indexOf(name, at + 1)) {
       const end = at + name.length;
-      const php = lang.name === 'PHP' && at > 0 && line.charCodeAt(at - 1) === 36;   // $name: the sign is not of the name
-      if ((at > 0 && !php && isWord(line.charCodeAt(at - 1))) || (end < line.length && isWord(line.charCodeAt(end)))) continue;
-      const before = line.slice(0, php ? at - 1 : at).trimEnd(), after = line.slice(end).trimStart();
+      const php = L === 'PHP' && at > 0 && code.charCodeAt(at - 1) === 36;   // $name: the sign is not of the name
+      if ((at > 0 && !php && isWord(code.charCodeAt(at - 1))) || (end < code.length && isWord(code.charCodeAt(end)))) continue;
+      tried++;
+      const before = code.slice(0, php ? at - 1 : at).trimEnd(), after = code.slice(end).trimStart();
       const a0 = after.charCodeAt(0), a1 = after.charCodeAt(1);
-      const value = a0 === 61 && a1 !== 61 && a1 !== 62;   // = but not == or =>
-      // The word just before the name.
-      let w = before.length;
-      while (w > 0 && isWord(before.charCodeAt(w - 1))) w--;
-      const word = before.slice(w);
+      const value = a0 === 61 && a1 !== 61 && a1 !== 62 && a1 !== 126;   // = but not ==, => or =~
+      const prev = before.charCodeAt(before.length - 1);
+      let word = lastWord(before);
+      if (word === 'mut') word = lastWord(before.slice(0, before.length - 3).trimEnd());   // let mut NAME, static mut NAME
+      const lead = before.trimStart();
       let is = false, member = false;
-      if (word.length > 0 && words.has(word) && (word !== 'mut' || /\b(let|static)\s+mut$/.test(before))) is = true;   // const NAME, let mut NAME (not &mut NAME)
-      else if (parameter(lang, typed, before, after, word, line)) is = true;   // function f(NAME: T)
-      else if (lang.name === 'TypeScript' && unpacked(before, after)) is = true;   // const { a, NAME } = …
-      else if (lang.name === 'C / C++' && /^\s*#\s*define$/.test(before)) is = true;
-      else if (lang.name === 'PHP' && /define\(\s*['"]$/.test(before)) is = true;
-      else if (go && ((a0 === 58 && a1 === 61) || (group && before.length === 0 && /^(=|$|[\w.\[\]*]+\s*(=|$))/.test(after)))) is = true;   // NAME := and the lines of a group
-      else if (go && /^(,\s*[\w]+\s*)+:=/.test(after)) is = true;   // NAME, err :=
-      else if (before.charCodeAt(before.length - 1) === 44 && together(before, words)) is = true;   // let a = 1, NAME
-      else if (byValue && value && !valued) {
-        // The first time the name is given a value: at the start of the line, after `self.` or the like, or after $.
-        const lead = before.trimStart().replace(/^(export|local|readonly|declare(\s+-\w+)*|global)\s+/, '');
-        if (/^(self\.|@{1,2})$/.test(lead)) member = true;
-        if (lead.length === 0 || /^(self\.|@{1,2}|\$)$/.test(lead) || (lang.name === 'PHP' && /\$$/.test(before) && /^[\s\w]*\$$/.test(before))) is = true;
-        if (lang.name === 'Makefile' && before.length > 0) is = false;
-      } else if (lang.name === 'Makefile' && before.length === 0 && /^(:=|\?=|\+=|::=)/.test(after) && !valued) is = true;
-      else if (lang.name === 'Python' && before.length === 0 && a0 === 58 && /^:[^=]*=(?!=)/.test(after) && !valued) is = true;   // NAME: int = 1
-      else if (typed && word.length > 0 && (!lang.keywords.has(word) || lang.types.has(word)) && /^(=(?![=>])|;|\[)/.test(after) && /^[\s\w<>,.:\[\]?(]*$/.test(before)) is = true;   // int NAME = 1; Type NAME; for (int NAME = 0;
-      else if (typed && /^[\s\w<>,.:]*\w\s*[*&]+$/.test(before) && /^(=(?![=>])|;|\[)/.test(after)) is = true;   // char *NAME = …
+      const took = parameter(lang, typed, code, before, after);
+      if (word.length > 0 && words.has(word) && !(lastWord(before) === 'mut' && word !== 'let' && word !== 'static')) is = true;   // const NAME, let mut NAME (not &mut NAME)
+      else if (L === 'C / C++' && /^\s*#\s*define$/.test(before)) is = true;
+      else if (took > 0) { is = true; member = took === 2; }   // function f(NAME: T)
+      else if (prev === 44 && together(before, words, ts || L === 'Swift' || L === 'WGSL / GLSL')) is = true;   // let a = 1, NAME; local a, NAME
+      else if (ts && unpacked(before, after)) is = true;   // const { a, NAME } = …
+      else if (/\bfor\s*\(?\s*(?:[\w$]+\s*,\s*)*$/.test(before) && /^(,\s*[\w$]+\s*)*\s*(in|of)\b/.test(after) && word !== 'in') is = true;   // for NAME in, for k, NAME in
+      else if (L === 'Lua' && word === 'for' && value) is = true;   // for NAME = 1, n
+      else if (L === 'Python' && word === 'as' && /^([:,)]|$)/.test(after)) is = true;   // except E as NAME:, with f() as NAME:
+      else if (L === 'Ruby' && /^rescue\b.*=>$/.test(lead)) is = true;   // rescue E => NAME
+      else if ((L === 'Ruby' || L === 'Rust') && /\|\s*(?:(?:mut\s+|&)?[\w]+\s*(?::[^,|]*)?,\s*)*(?:mut|&)?$/.test(before) && /^(:[^,|]*)?(,[^|]*)?\|/.test(after) && (prev === 124 || prev === 44 || word === 'mut')) is = true;   // |a, NAME|
+      else if (ts && /\bcatch\s*\($/.test(before) && a0 === 41) is = true;   // catch (NAME)
+      else if (go && ((a0 === 58 && a1 === 61) || /^(,\s*[\w]+\s*)+:=/.test(after))) is = true;   // NAME :=, NAME, err :=
+      else if (go && group && before.length === 0 && /^(=|$|[\w.\[\]*]+\s*(=|$))/.test(after)) is = true;   // a line of a group
+      else if (go && before.length === 0 && /^\s/.test(code) && !lang.keywords.has(name) && /^[*\[\]\w.]+(\{\})?(\s+`[^`]*`)?$/.test(after)) is = member = true;   // a field of a struct: Name string
       else if (word.length > 0 && MEMBER.has(word) && /^[\s\w]*$/.test(before) && /^([:=;!?]|$)/.test(after) && !(a0 === 61 && (a1 === 61 || a1 === 62))) is = member = true;   // private NAME: T
+      else if (ts && before.length === 0 && /^\s/.test(code) && /^[?!]?:\s.*;$/.test(after)) is = member = true;   // NAME: T;  NAME?: T;
+      else if (L === 'Rust' && /^pub(\([a-z]+\))?$/.test(lead) && a0 === 58) is = member = true;   // pub NAME: T,
+      else if (typed && (!NO_CALL.has(head) || head === 'for' || head === 'foreach' || head === 'catch' || head === 'using') && /^[\s\w<>,.:\[\]?(*&}]*$/.test(before)) {
+        const one = /^(=(?![=>])|;|\[|\{\s*(get|set|init)\b)/.test(after);
+        // int NAME = 1; Type NAME; for (int NAME = 0; List<T> NAME; char *NAME; T[] NAME
+        const type = (word.length > 0 && (!lang.keywords.has(word) || lang.types.has(word)) && !NO_CALL.has(word)) || /[\w>\]]\s*[*&]+$/.test(before) || /[\w?](>+|\[\])\??$/.test(before);
+        if (type && one && !/[=]/.test(before)) is = true;
+        else if (type && /^[:)]/.test(after) && /\b(for(each)?|catch)\s*\([^()]*$/.test(code.slice(0, at))) is = true;   // for (T NAME : xs), catch (E NAME)
+        else if (prev === 44 || (prev === 42 && /,\s*\*+$/.test(before))) {
+          // int a, NAME;  char *a, *NAME = 0;
+          const m = /^\s*(?:[\w<>:\[\]]+\s+)+[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?(?:\s*,\s*[*&]*[\w$]+(\s*=[^,;()]*|\[\w*\])?)*\s*,\s*\**$/.exec(before);
+          if (m && /^(=(?![=>])|;|,|\[)/.test(after) && !lang.keywords.has(head) || (m && lang.types.has(head) && /^(=(?![=>])|;|,|\[)/.test(after))) is = true;
+        }
+      }
+      if (!is && byValue && !code.trimEnd().endsWith(',')) {
+        // The first time the name is given a value in a function: at the start of the line, or through self.
+        const own = lead.replace(/^(export|local|readonly|declare(\s+-\w+)*|global|override)\s+/, '');
+        const self = /^(self\.|@{1,2}|\$this->)$/.test(own);
+        const given = value || after.startsWith('||=') || (L === 'Python' && a0 === 58 && /^:[^=]*=(?!=)/.test(after))
+          || (L === 'Makefile' && /^(:=|\?=|\+=|::=)/.test(after));
+        if (given && (self ? !through : own.length === 0 && !valued) && !(L === 'Makefile' && /^\s/.test(raw))) { is = true; member = self; }
+        else if ((L === 'Python' || L === 'Ruby' || L === 'Lua') && /^([\w.]+\s*,\s*)*$/.test(lead) && /^(,\s*[\w.]+\s*)*=(?![=~>])/.test(after) && (lead.length > 0 || a0 === 44) && !valued) is = true;   // a, NAME = f()
+        if (is && self) through = true;
+        else if (is) valued = true;
+      }
       if (!is) continue;
-      if (byValue && value) valued = true;
+      if (!member && /\b(private|public|protected|internal|fileprivate|readonly|lateinit)\b[^(),;=]*$/.test(before)) member = true;   // private final String NAME; private val NAME
       out.push(i, member ? 1 : 0);
       break;
     }

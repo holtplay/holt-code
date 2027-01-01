@@ -2058,7 +2058,8 @@ export class App {
     let a = col;
     while (a > 0 && isWordCode(text.charCodeAt(a - 1))) a--;
     const c = a > 0 ? text.charCodeAt(a - 1) : 0;
-    return c === 46 || (c === 62 && text.charCodeAt(a - 2) === 45) || (c === 58 && text.charCodeAt(a - 2) === 58);
+    if (c === 46) return text.charCodeAt(a - 2) !== 46;   // a.name, but not ...name or 0..name
+    return c === 64 || (c === 62 && text.charCodeAt(a - 2) === 45) || (c === 58 && text.charCodeAt(a - 2) === 58);   // @name, a->name, a::name
   }
 
   /**
@@ -2067,6 +2068,8 @@ export class App {
    */
   private define(name: string, line: number, member = false): void {
     const doc = this.doc;
+    // In a shell script the sign of a value is no part of the name: $name is name.
+    if (doc && doc.language.name === 'Shell') name = name.replace(/^\$+/, '');
     if (!name || !doc || !this.tree.root) return;
     if (this.palette) this.closePalette();
     this.openPalette('names', name);
@@ -2084,40 +2087,61 @@ export class App {
     this.defining = null;
     if (!from || !index || !root) return;
     // Read only in part, the project may declare the name again where it was not read: the list says what was found.
-    if (this.namedFiles < index.files.length) return;
+    if (this.namedFiles < index.files.length) { this.given = []; return; }
     const q = this.query;
     // The places that declare the name as it is written; failing any, those that list it after what it belongs to
     // (Recv.Name, Foo::bar).
-    let one: Named | null = null, count = 0, here = false;
+    let one: Named | null = null, count = 0, here = false, beside = false;
     for (let pass = 0; pass < 2 && count === 0 && !here; pass++) {
       for (let i = 0; i < this.named.length; i++) {
         const s = this.named[i];
         if (pass === 0 ? s.name !== q : !belongs(s.name, q)) continue;
-        if (s.line === from.line && root.path + '/' + index.files[s.file] === from.path) here = true;
+        const same = root.path + '/' + index.files[s.file] === from.path;
+        if (same) beside = true;   // the file asked in declares a function or a type of that name
+        if (same && s.line === from.line) here = true;
         else { one = s; count++; }
       }
     }
-    if (count === 0 && !here) {
-      // No function or type of that name: a constant or a variable, then. In the file it was asked in, the nearest
-      // one above is the one meant (failing one above, the first below); else the one place of the project that has
-      // it, or the list of those that do.
-      // Reached through a dot it is a member of a class, when any is; alone, it is not one, when any is not.
-      const all = this.given, others: Named[] = [];
-      const kind = all.filter((s) => !!s.member === from.member);
-      const given = kind.length > 0 ? kind : all;
-      this.given = [];
+    // A constant, a variable, a member of a class or what a function takes: the lines that give the name a value.
+    // Reached through a dot it is a member, when any is; alone, it is not one, when any is not.
+    const given = this.given, inFile: Named[] = [], others: Named[] = [];
+    this.given = [];
+    let asked: Named | null = null;
+    for (let i = 0; i < given.length; i++) {
+      const s = given[i];
+      if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
+      else if (s.line === from.line) asked = s;
+      else inFile.push(s);
+    }
+    const kind = (list: Named[]): Named[] => {
+      const fit = list.filter((s) => !!s.member === from.member);
+      return fit.length > 0 ? fit : list;
+    };
+    // The nearest line above the one asked from; failing one, and when `below` allows, the first below.
+    const nearest = (list: Named[], below: boolean): Named | null => {
       let near: Named | null = null;
-      for (let i = 0; i < given.length; i++) {
-        const s = given[i];
-        if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
-        else if (s.line === from.line) here = true;
-        else if (!near || (s.line < from.line ? near.line > from.line || s.line > near.line : near.line > from.line && s.line < near.line)) near = s;
+      for (let i = 0; i < list.length; i++) {
+        const s = list[i];
+        if (s.line > from.line && !below) continue;
+        if (!near || (s.line < from.line ? near.line > from.line || s.line > near.line : near.line > from.line && s.line < near.line)) near = s;
       }
-      if (here) this.closePalette();   // it was asked where it is declared
-      else if (near) this.goTo(index.files[near.file], near.line);
-      else if (others.length === 1) this.goTo(index.files[others[0].file], others[0].line);
-      else if (others.length > 1) {
-        for (let i = 0; i < others.length; i++) this.named.push(others[i]);
+      return near;
+    };
+    if (!beside) {
+      // Nothing of that name is declared as a function or a type in the file asked in: a variable of the file is
+      // nearer than a function of another file. A member may stand anywhere in its class; a variable stands above.
+      // It was asked where it is declared: unless the line declares one of the other kind (const n = this.n).
+      if (asked && (!!asked.member === from.member || !inFile.some((s) => !!s.member === from.member))) { this.closePalette(); return; }
+      const v = nearest(kind(inFile), from.member || count === 0);
+      if (v) { this.goTo(index.files[v.file], v.line); return; }
+    }
+    if (count === 0 && !here) {
+      // No function or type of that name anywhere, and nothing in the file: the one place of the project that gives
+      // it a value, or the list of those that do.
+      const far = kind(others);
+      if (far.length === 1) this.goTo(index.files[far[0].file], far[0].line);
+      else if (far.length > 1) {
+        for (let i = 0; i < far.length; i++) this.named.push(far[i]);
         this.rankNames();
       }
       return;
