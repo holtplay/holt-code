@@ -293,6 +293,31 @@ const BLOCK: Record<string, [RegExp, RegExp]> = {
   ],
 };
 
+/**
+ * True when what follows an arrow is the body of a function that `name` is of use to: the name is used in it, or it
+ * goes on over the next lines. `(value: T) => void` is the type of a function: it names nothing one could go to, and
+ * what follows its arrow never uses the name. Where that type is written cannot be told without reading the language;
+ * this can.
+ */
+function goesOn(body: string, name: string): boolean {
+  const text = body.trim();
+  if (text.length === 0 || text.indexOf('`') >= 0) return true;   // what a text with ${…} in it uses is not seen here
+  for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+    if (!(at > 0 && isWord(text.charCodeAt(at - 1))) && !isWord(text.charCodeAt(at + name.length))) return true;
+  }
+  const last = text.charCodeAt(text.length - 1);
+  // `=> {`, `=> run(`, `=> [`; not `=> void {`, where the brace opens the function this type is the result of.
+  if (last !== 123 && last !== 40 && last !== 91) return false;
+  if (last !== 123 || text.length === 1) return true;
+  let d = 0;
+  for (let k = 0; k < text.length - 1; k++) {
+    const c = text.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) d++;
+    else if (c === 41 || c === 93 || c === 125) d--;
+  }
+  return d > 0;   // inside something the body has opened
+}
+
 /** Where the bracket opens that the end of a text stands in, or -1. */
 function enclosing(text: string): number {
   for (let k = text.length - 1, d = 0; k >= 0; k--) {
@@ -339,7 +364,10 @@ function lambda(lang: Language, typed: boolean, code: string, before: string, af
     }
     // Not `int Count => …`, which is a member, and not an arm of a choice: `Low => 1, High => 2`.
     if (upper) return 0;
-    if (p === 44) return before.charCodeAt(enclosing(before)) === 40 ? 1 : 0;
+    if (p === 44) {   // in a call, or among the values a list is made of; not among the arms of a switch
+      const at = enclosing(before), c = before.charCodeAt(at);
+      return c === 40 || (c === 123 && !/\bswitch\s*$/.test(before.slice(0, at))) ? 1 : 0;
+    }
     return p === 40 || p === 58 || (p === 61 && !compares(before)) || w === 'return' || w === 'async' || w === 'static' ? 1 : 0;
   }
   if (jk && after.startsWith('->') && !upper && (p === 40 || (p === 61 && !compares(before)) || w === 'return' || (p === 44 && before.charCodeAt(enclosing(before)) === 40))) return 1;   // NAME -> …
@@ -402,23 +430,27 @@ function lambda(lang: Language, typed: boolean, code: string, before: string, af
       const list = before.slice(open + 1) + ' ' + name + ' ' + after.slice(0, close);
       const lead = pre.slice(0, -4).trimEnd(), l = lead.charCodeAt(lead.length - 1);
       // A function stands where a value does; after a name, ] or ) the same words are the type of one.
-      ok = (lead.length === 0 || l === 40 || l === 44 || l === 61 || l === 58 || l === 123 || /(^|[^\w.])(return|go|defer)$/.test(lead)) && code.trimEnd().endsWith('{') && /[\w\]]\s+[\w*\[(.<]/.test(list.trim()) && !(after.startsWith('.') && !after.startsWith('...'));
+      const placed = lead.length === 0 || l === 40 || l === 44 || l === 61 || l === 58 || l === 123 || l === 45 || l === 38 || l === 124 || /(^|[^\w.])(return|go|defer)$/.test(lead);
+      // And its body follows what it gives back: a brace before anything closes or parts what the function stands in.
+      const tail = after.slice(close + 1);
+      let body = false;
+      for (let k = 0, d = 0; k < tail.length; k++) {
+        const c = tail.charCodeAt(k);
+        if (c === 123 && d === 0) { body = true; break; }
+        if (c === 40 || c === 91) d++;
+        else if (c === 41 || c === 93) { if (--d < 0) break; }
+        else if ((c === 44 || c === 59 || c === 61) && d === 0) break;
+      }
+      ok = placed && body && /[\w\]]\s+[\w*\[(.<]/.test(list.trim()) && !(after.startsWith('.') && !after.startsWith('...'));
     } else if (L === 'C / C++') {
       // [&](T a) { … }, and not what is taken out of a table and called: table[i](a)
       const from = enclosing(pre.slice(0, -1)), lead = pre.slice(0, Math.max(0, from)).trimEnd(), l = lead.charCodeAt(lead.length - 1);
       ok = from >= 0 && !(isWord(l) && lastWord(lead) !== 'return') && l !== 41 && l !== 93 && /^(\{|->|mutable\b|noexcept\b)/.test(rest);
     } else ok = true;
   }
-  else if (ts && rest.startsWith('=>')) {
-    // (a: T) => void; is the type of a function, and names nothing. It stands where a type does: after <, one bar, &,
-    // `as` or `type F =` whatever it gives back, and after a colon, a bracket or a comma when it gives back only a type.
-    const two = pre.slice(-2), word = lastWord(pre);
-    const sure = q === 60 || (q === 124 && two !== '||') || (q === 38 && two !== '&&') || word === 'as' || (q === 61 && /^\s*(?:export\s+)?(?:declare\s+)?type\s/.test(code));
-    const may = q === 58 || q === 40 || q === 44;
-    ok = !sure && !(may && TYPE_ONLY.test(rest.slice(2)));
-  }
+  else if (ts && rest.startsWith('=>')) ok = goesOn(rest.slice(2), name);
   else if (cs && rest.startsWith('=>')) ok = true;
-  else if (ts && /^:[^;]*=>/.test(rest) && /^\s*(?:\.\.\.)?[\w$]+\??:\s/.test(before.slice(open + 1) + name + after.slice(0, close))) ok = true;   // (a: T, …): U => …, whatever U is: the type of a function has no such U, and a call no such a: T
+  else if (ts && /^:[^;]*=>/.test(rest) && /^\s*(?:\.\.\.)?[\w$]+\??:\s/.test(before.slice(open + 1) + name + after.slice(0, close))) ok = goesOn(rest.slice(rest.indexOf('=>') + 2), name) || goesOn(rest.slice(rest.lastIndexOf('=>') + 2), name);   // (a: T, …): U => …; a call has no such a: T
   else if (ts && /^:\s*[\w$.\[\]| &?]*(<[^()=;]*>)?(\[\])*\s*=>/.test(rest)) ok = !(isWord(q) || q === 41 || q === 93 || q === 63) || lastWord(pre) === 'async';   // (NAME): T => …, and not the two arms of a choice
   else if (jk && rest.startsWith('->') && !upper) ok = !(isWord(q) && lastWord(pre) !== 'return') && q !== 93 && !compares(pre) && (after.charCodeAt(0) !== 58 || q === 123 || (q === 44 && pre.charCodeAt(enclosing(pre)) === 123));   // not (Int, String) -> Unit, a type, nor check(a) ->, an arm of a choice
   if (!ok) return 0;
@@ -430,10 +462,6 @@ function lambda(lang: Language, typed: boolean, code: string, before: string, af
   if (cs && (upper || (isWord(q) && !/^(return|async|static)$/.test(lastWord(pre))) || q === 93 || compares(pre))) return 0;   // (Low, High) => 1 and n when Even(a) => 1 are arms of a choice
   return (b === 40 || b === 44) && /^[,)]/.test(after) ? 1 : 0;   // (a, NAME) -> with no types
 }
-
-/** After an arrow: nothing but the name of a type, which is what the type of a function gives back, and no use of what it takes. */
-const ONE_TYPE = '(?:void|boolean|number|string|unknown|any|never|null|undefined|this|bigint|object|symbol|[A-Z][\\w$.]*)(?:<[^;()]*>)?(?:\\[\\])*';
-const TYPE_ONLY = new RegExp('^\\s*' + ONE_TYPE + '(?:\\s*[|&]\\s*' + ONE_TYPE + ')*\\s*(?:;|,|\\)|>(?=\\s*(?:[(),;>|&\\[]|$))|=(?![=>])|$|\\{\\s*$)');
 
 const WRAP_LINES = 24;
 /** The lines of a file with their strings and comments blanked, as far as asked for, and how much reading is left. */
@@ -495,6 +523,7 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
     joined += (j === i ? code : bare(j)) + ' ';
     if (joined.length > 2 * LINE_MAX) return 0;
   }
+  if (ts && joined.trimEnd().endsWith('=>') && bottom + 1 < lines.length) joined += bare(bottom + 1) + ' ';   // what the arrow leads to
   const php = lang.name === 'PHP' && joined.charCodeAt(pos - 1) === 36;
   const before = joined.slice(0, php ? pos - 1 : pos).trimEnd(), after = joined.slice(pos + name.length).trim();
   // A list that is itself inside another, or one of several things, is what a call is given: f(a,\n b)) {, g(a,\n b),
@@ -506,7 +535,7 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
     if (took > 0 && typed && !HEADER.test(joined) && rest.length === 0 && !(after.charCodeAt(0) === 58 && after.charCodeAt(1) !== 58)) {   // NAME: T is no value given to a call; NAME::class is
       let j = bottom + 1;
       while (j < lines.length && j < bottom + 4 && /^\s*($|\/\/|\/\*|#)/.test(lines[j])) j++;
-      if (!(j < lines.length && /^\s*(\{|:(?!:)|=>|(throws|where|const|noexcept|override|final)\b)/.test(lines[j]))) took = 0;
+      if (!(j < lines.length && /^\s*(\{|:(?!:)|=>|->[^;]*\{\s*$|(throws|where|const|noexcept|override|final)\b)/.test(lines[j]))) took = 0;
     }
   }
   return took > 0 ? took : lambda(lang, typed, joined, before, after, name) > 0 ? 3 : 0;   // 3: of a function inside another
