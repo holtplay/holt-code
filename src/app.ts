@@ -203,6 +203,7 @@ interface MenuItem { label: string; id: number }
 
 const SESSION_TABS = 30;
 const HITS_MAX = 300;
+const HITS_NEAR = 100;   // this near the end of what was found, the search reads on
 const NAMES_MAX = 300000;
 const PALETTE_ROWS = 12;
 
@@ -2041,8 +2042,19 @@ export class App {
   }
 
   private searching(): boolean {
-    return this.palette === 'search' && !!this.index && this.query.length >= 2 && this.hits.length < HITS_MAX
-      && !(this.index.done && this.scanned >= this.index.files.length);
+    return this.palette === 'search' && !!this.index && this.query.length >= 2 && this.hits.length < this.hitsWanted()
+      && !this.searchedAll();
+  }
+
+  /** True when every file of the project was looked through for what is sought. */
+  private searchedAll(): boolean {
+    return !!this.index && this.index.done && this.scanned >= this.index.files.length;
+  }
+
+  /** How many results the search reads up to: a first lot, and a lot more whenever the list is shown or chosen near its end. */
+  private hitsWanted(): number {
+    const seen = Math.max(this.hitScroll + PALETTE_ROWS, this.hitPick + 1);
+    return HITS_MAX * Math.max(1, Math.ceil((seen + HITS_NEAR) / HITS_MAX));
   }
 
   /** A few milliseconds of the palette's background work per frame: listing the project, then reading it. */
@@ -2376,7 +2388,7 @@ export class App {
     L.rect(b.x, b.y, b.w, b.h, C.panel, 1, this.px(10));
 
     const ty = this.uiTop(b.y, b.inputH, FONT_UI);
-    const count = search && this.query.length >= 2 ? `${this.hits.length}${this.hits.length >= HITS_MAX ? '+' : ''}` : '';
+    const count = search && this.query.length >= 2 ? `${this.hits.length}${this.hits.length >= HITS_MAX && !this.searchedAll() ? '+' : ''}` : '';
     const countW = count ? L.measure(FONT_UI, count) + this.px(10) : 0;
     // The search has find's two choices at the end of its field, and the count before them.
     const end = search ? this.findChoice(1, true).x : b.x + b.w - this.px(8);
