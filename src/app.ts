@@ -1874,7 +1874,7 @@ export class App {
       if (score >= 0) scored.push({ sym: syms[i], score });
     }
     scored.sort((a, b) => b.score - a.score || a.sym.line - b.sym.line);
-    this.hits = scored.slice(0, HITS_MAX).map((s) => row(s.sym));
+    this.hits = scored.map((s) => row(s.sym));
   }
 
   /** The file changed under the list: read it again; the row that was chosen stays chosen where it is now. */
@@ -1934,8 +1934,8 @@ export class App {
       if (score >= 0) scored.push({ at: i, score: s.name === this.query ? score + 0.5 : s.name.endsWith('.' + this.query) ? score + 0.055 : score });
     }
     scored.sort((a, b) => b.score - a.score || a.at - b.at);
-    const n = Math.min(HITS_MAX, scored.length);
-    for (let i = 0; i < n; i++) {
+    // Every one of them: only the rows in sight are drawn, and a name far down is reached by scrolling.
+    for (let i = 0; i < scored.length; i++) {
       const s = named[scored[i].at];
       this.hits.push({ path: s.name, line: s.line, col: 0, text: s.inside, at: s.file });
     }
