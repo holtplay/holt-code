@@ -1,7 +1,7 @@
 // Holt Code: a read-only code viewer. Every pixel in the window is laid out here and drawn by @holtjs/stage.
 
 import type { Scene } from '@holtjs/stage';
-import { Document, FileTree, ProjectFiles, fold, isDirectory, isPlainFile, isWordCode, matchScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
+import { Document, FileTree, ProjectFiles, fold, isDirectory, isPlainFile, isWordCode, matchScore, nameScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
 import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
@@ -1870,7 +1870,7 @@ export class App {
     }
     const scored: { sym: Sym; score: number }[] = [];
     for (let i = 0; i < syms.length; i++) {
-      const score = matchScore(syms[i].name.toLowerCase().replace(/\//g, ' '), q);   // a name is no path: a slash only parts its words
+      const score = nameScore(syms[i].name.toLowerCase().replace(/\//g, ' '), q);   // a name is no path: a slash only parts its words
       if (score >= 0) scored.push({ sym: syms[i], score });
     }
     scored.sort((a, b) => b.score - a.score || a.sym.line - b.sym.line);
@@ -1929,9 +1929,9 @@ export class App {
     for (let i = 0; i < named.length; i++) {
       const s = named[i];
       if (letter && s.lower !== q) continue;
-      const score = matchScore(s.lower, q);
+      const score = nameScore(s.lower, q);
       // Of two names that differ only in their capitals, the one written as the query is comes first.
-      if (score >= 0) scored.push({ at: i, score: s.name === this.query ? score + 0.5 : score });
+      if (score >= 0) scored.push({ at: i, score: s.name === this.query ? score + 0.5 : s.name.endsWith('.' + this.query) ? score + 0.055 : score });
     }
     scored.sort((a, b) => b.score - a.score || a.at - b.at);
     const n = Math.min(HITS_MAX, scored.length);

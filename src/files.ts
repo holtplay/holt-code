@@ -334,6 +334,20 @@ export function matchScore(path: string, query: string): number {
   return -1;
 }
 
+/**
+ * `matchScore` for a name that is declared (both lower case). A name whose last part, after a dot, is the query
+ * (`exports.run` for `run`) comes just after the name that is the query and before every longer one; of two such
+ * names the shorter comes first. A query that starts with a digit is no name: `10` does not pick `1.10` so.
+ */
+export function nameScore(name: string, query: string): number {
+  const score = matchScore(name, query);
+  const at = name.length - query.length;
+  if (at < 1 || query.length === 0 || name.charCodeAt(at - 1) !== 46 || !name.endsWith(query)) return score;
+  const first = query.charCodeAt(0);
+  if (first >= 48 && first <= 57) return score;
+  return Math.max(score, 1200 - query.length * 1.01 - 0.9 - Math.min(0.05, at * 0.001));
+}
+
 export interface Hit {
   /** Path below the project's root. */
   path: string;
