@@ -555,19 +555,7 @@ function isLabel(s: string, from: number): boolean {
 /** A line that ends by opening what the lines after it are in. */
 const OPENS = /(?:[{(\[:]|=>|\bdo|\bthen|\bfunction\s*\([^()]*\)|\|[^|]*\|)\s*$/;
 /** A line that starts another side of a choice: what it holds stands for what the side before it holds. */
-const CHOICE = /^(?:(?:\{|then|do)\s*$|\}?\s*(?:else|elif|elsif|elseif|except|catch|finally|rescue|ensure|when|in|case|default)\b)/;
-
-/** A line that closes a bracket opened on a line before it: the end of what that line began, not a beginning. */
-function closesEarlier(s: string, from: number): boolean {
-  if (s.charCodeAt(from) === 125) return false;   // after the end of a block it begins another
-  let depth = 0;
-  for (let k = from; k < s.length; k++) {
-    const c = s.charCodeAt(k);
-    if (c === 40) depth++;
-    else if (c === 41 && --depth < 0) return true;
-  }
-  return false;
-}
+const CHOICE = /^\}?\s*(?:else|elif|elsif|elseif|except|catch|finally|rescue|ensure|when|in|case|default)\b/;
 
 function declarations(lines: string[], lang: Language, sp: Spec, header: boolean): Sym[] {
   const code = mask(lines, lang, true);
@@ -575,6 +563,7 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
   const open: Open[] = [];
   let lastCall = -1;
   let lastCallIndent = 0;
+  let sided = false;   // past the function named last, another side of a choice began
   let until = '';   // the word that ends the text given to a command after <<, '' outside one
   const absent = new Map<string, number>();   // for a word, the line up to which no line is that word
   for (let i = 0; i < code.length; i++) {
@@ -603,9 +592,12 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     const c = s.charCodeAt(from);
     if (sp.brace && (c === 35 || isLabel(s, from))) continue;   // #if, public: and out: stand at the margin wherever they are
     // A line less deep that opens something else ends what held that function: the next of its name is another. A line
-    // that opens nothing (the end of a text over several lines, a closing bracket), the other side of a choice, or the end
-    // of what a choice is made on, written over several lines, does not.
-    if (lastCall >= 0 && indent < lastCallIndent && OPENS.test(s) && !CHOICE.test(s.slice(from)) && !closesEarlier(s, from)) lastCall = -1;
+    // that opens nothing (the end of a text over several lines, a closing bracket) does not; nor does any line once
+    // another side of a choice began, whose head may go over several lines.
+    if (lastCall >= 0 && indent < lastCallIndent && !sided) {
+      if (CHOICE.test(s.slice(from))) sided = true;
+      else if (OPENS.test(s) && !(c === 123 && skipSpace(s, from + 1) >= s.length)) lastCall = -1;   // a bracket alone opens for the line before it
+    }
     // A line no deeper than a declaration ends it, unless it only closes or opens a bracket of that declaration.
     const bracket = c === 123 || c === 125 || c === 41 || c === 93 || c === 62;
     while (open.length > 0 && (open[open.length - 1].indent > indent || (open[open.length - 1].indent === indent && !bracket))) open.pop();
@@ -632,6 +624,7 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     if (f.kind === CALL) {
       lastCall = out.length - 1;
       lastCallIndent = indent;
+      sided = false;
     }
     open.push({ indent, kind: f.kind, name: f.name, inner: -1, index: out.length - 1, line: i, whole: f.whole === true });
   }
