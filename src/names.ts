@@ -29,6 +29,8 @@ export interface Named {
   hidden?: boolean;
   /** A field of a class that also gives the name a value through this: it stands where that line stood. */
   stands?: boolean;
+  /** Declared inside a function that is given to a name of a module: it belongs to that function. */
+  held?: boolean;
 }
 
 const NAMES_MAX_BYTES = 1024 * 1024;
@@ -67,9 +69,14 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
   for (let i = 0; i < syms.length; i++) {
     const s = syms[i];
     // Asked where a name is declared, such a line is found as a function given to the name, which counts after
-    // every declaration. In the list of the project's names it stands with the rest. So does what a function given
-    // to `module.exports` holds: going to a name finds it as it did before such a function showed what it holds.
-    if ((s.arrow || s.held) && want) continue;
+    // every declaration. In the list of the project's names it stands with the rest.
+    if (s.arrow && want) continue;
+    // What such a function holds is its own: a name another file declares or exports comes before it. It is kept
+    // with the lines that give the name a value, which are weighed one kind after another.
+    if (s.held && want) {
+      if (s.name === want || s.name.endsWith('.' + want)) given.push({ name: s.name, lower: s.name.toLowerCase(), inside: s.parent >= 0 ? syms[s.parent].name : '', file, line: s.line, held: true });
+      continue;
+    }
     out.push({ name: s.name, lower: s.name.toLowerCase().replace(/\//g, ' '), inside: s.parent >= 0 ? syms[s.parent].name : '', file, line: s.line });
   }
 }
