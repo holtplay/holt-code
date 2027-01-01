@@ -557,6 +557,7 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
   const out: Sym[] = [];
   const open: Open[] = [];
   let lastCall = -1;
+  let lastCallIndent = 0;
   let until = '';   // the word that ends the text given to a command after <<, '' outside one
   const absent = new Map<string, number>();   // for a word, the line up to which no line is that word
   for (let i = 0; i < code.length; i++) {
@@ -584,6 +585,8 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     if (from >= s.length) continue;
     const c = s.charCodeAt(from);
     if (sp.brace && (c === 35 || isLabel(s, from))) continue;   // #if, public: and out: stand at the margin wherever they are
+    // What held that function ended: the next of its name is another, unless this is only the other side of a choice.
+    if (lastCall >= 0 && indent < lastCallIndent && !/^(?:[{}]\s*$|\}?\s*(?:else|elif|elsif|elseif|except|catch|finally)\b)/.test(s.slice(from))) lastCall = -1;
     // A line no deeper than a declaration ends it, unless it only closes or opens a bracket of that declaration.
     const bracket = c === 123 || c === 125 || c === 41 || c === 93 || c === 62;
     while (open.length > 0 && (open[open.length - 1].indent > indent || (open[open.length - 1].indent === indent && !bracket))) open.pop();
@@ -607,7 +610,10 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
       if (open.some((o) => o.whole)) sym.held = true;
       out.push(sym);
     }
-    if (f.kind === CALL) lastCall = out.length - 1;
+    if (f.kind === CALL) {
+      lastCall = out.length - 1;
+      lastCallIndent = indent;
+    }
     open.push({ indent, kind: f.kind, name: f.name, inner: -1, index: out.length - 1, line: i, whole: f.whole === true });
   }
   return out;
