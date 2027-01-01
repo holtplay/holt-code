@@ -300,15 +300,32 @@ const BLOCK: Record<string, [RegExp, RegExp]> = {
  * this can.
  */
 function goesOn(body: string, name: string): boolean {
-  const text = body.trim();
-  if (text.length === 0 || text.indexOf('`') >= 0) return true;   // what a text with ${…} in it uses is not seen here
+  // As far as the arrow's own result reaches: to what closes or parts the thing it stands in.
+  let end = body.length;
+  for (let k = 0, d = 0, angle = 0; k < body.length; k++) {
+    const c = body.charCodeAt(k);
+    if (c === 40 || c === 91 || c === 123) d++;
+    else if (c === 41 || c === 93 || c === 125) { if (--d < 0) { end = k; break; } }
+    else if ((c === 44 || c === 59) && d === 0) { end = k; break; }
+    else if (c === 60 && d === 0 && k > 0 && isWord(body.charCodeAt(k - 1))) angle++;   // call<T>(…
+    else if (c === 62 && d === 0 && k > 0 && body.charCodeAt(k - 1) > 32 && body.charCodeAt(k - 1) !== 61 && body.charCodeAt(k + 1) !== 61) {
+      if (angle > 0) angle--;
+      else { end = k; break; }   // void>( closes a <…> the type stands in; a > b does not
+    }
+  }
+  const whole = end === body.length;
+  const text = body.slice(0, end).trim();
+  if (text.indexOf('`') >= 0) return true;   // what a text with ${…} in it uses is not seen here
+  if (new RegExp('^(asserts\\s+)?' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s+is\\b').test(text)) return false;   // (x) => x is T says what x is: a type
   for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
     if (!(at > 0 && isWord(text.charCodeAt(at - 1))) && !isWord(text.charCodeAt(at + name.length))) return true;
   }
+  if (!whole) return false;
+  if (text.length === 0) return true;
   const last = text.charCodeAt(text.length - 1);
-  // `=> {`, `=> run(`, `=> [`; not `=> void {`, where the brace opens the function this type is the result of.
+  // `=> {`, `=> run(`, `=> [`, `=> (b) => {`; not `=> void {`, where the brace opens the function this type is the result of.
   if (last !== 123 && last !== 40 && last !== 91) return false;
-  if (last !== 123 || text.length === 1) return true;
+  if (last !== 123 || text.length === 1 || /(=>|\bfunction\s*\*?\s*[\w$]*\s*\([^()]*\))\s*\{$/.test(text)) return true;
   let d = 0;
   for (let k = 0; k < text.length - 1; k++) {
     const c = text.charCodeAt(k);
@@ -317,6 +334,8 @@ function goesOn(body: string, name: string): boolean {
   }
   return d > 0;   // inside something the body has opened
 }
+
+const ALIAS = /^\s*(?:export\s+)?(?:declare\s+)?type\s+[\w$]+\s*(?:<[^=]*>)?\s*=/;
 
 /** Where the bracket opens that the end of a text stands in, or -1. */
 function enclosing(text: string): number {
@@ -448,7 +467,7 @@ function lambda(lang: Language, typed: boolean, code: string, before: string, af
       ok = from >= 0 && !(isWord(l) && lastWord(lead) !== 'return') && l !== 41 && l !== 93 && /^(\{|->|mutable\b|noexcept\b)/.test(rest);
     } else ok = true;
   }
-  else if (ts && rest.startsWith('=>')) ok = goesOn(rest.slice(2), name);
+  else if (ts && rest.startsWith('=>')) ok = !ALIAS.test(code) && goesOn(rest.slice(2), name);   // type F = (a: T) => … is a type to its end
   else if (cs && rest.startsWith('=>')) ok = true;
   else if (ts && /^:[^;]*=>/.test(rest) && /^\s*(?:\.\.\.)?[\w$]+\??:\s/.test(before.slice(open + 1) + name + after.slice(0, close))) ok = goesOn(rest.slice(rest.indexOf('=>') + 2), name) || goesOn(rest.slice(rest.lastIndexOf('=>') + 2), name);   // (a: T, …): U => …; a call has no such a: T
   else if (ts && /^:\s*[\w$.\[\]| &?]*(<[^()=;]*>)?(\[\])*\s*=>/.test(rest)) ok = !(isWord(q) || q === 41 || q === 93 || q === 63) || lastWord(pre) === 'async';   // (NAME): T => …, and not the two arms of a choice
@@ -523,7 +542,7 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
     joined += (j === i ? code : bare(j)) + ' ';
     if (joined.length > 2 * LINE_MAX) return 0;
   }
-  if (ts && joined.trimEnd().endsWith('=>') && bottom + 1 < lines.length) joined += bare(bottom + 1) + ' ';   // what the arrow leads to
+  if (ts && joined.trimEnd().endsWith('=>') && bottom + 1 < lines.length && lines[bottom + 1].trimStart().startsWith('|')) joined += '| ';   // a type that goes on: one of several
   const php = lang.name === 'PHP' && joined.charCodeAt(pos - 1) === 36;
   const before = joined.slice(0, php ? pos - 1 : pos).trimEnd(), after = joined.slice(pos + name.length).trim();
   // A list that is itself inside another, or one of several things, is what a call is given: f(a,\n b)) {, g(a,\n b),
