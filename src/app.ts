@@ -2111,13 +2111,14 @@ export class App {
     this.given = [];
     // A function given to a name through a dot (mod.name = function) is kept apart: it counts only when the name
     // is declared nowhere, since it may as well be something put in the place of what is declared elsewhere.
-    const handedHere: Named[] = [], handedFar: Named[] = [];
+    const handedHere: Named[] = [], handedFar: Named[] = [], ownFar: Named[] = [];
     let asked: Named | null = null, askedHanded = false;
     for (let i = 0; i < given.length; i++) {
       const s = given[i];
       const same = root.path + '/' + index.files[s.file] === from.path;
+      if (s.own && !from.member) continue;   // this.name = … says nothing of a name that stands alone
       if (s.handed) {
-        if (!same) handedFar.push(s);
+        if (!same) (s.own ? ownFar : handedFar).push(s);
         else if (s.line === from.line) askedHanded = true;
         else handedHere.push(s);
       } else if (root.path + '/' + index.files[s.file] !== from.path) others.push(s);
@@ -2163,6 +2164,10 @@ export class App {
         else if (handedFar.length === 1) this.goTo(index.files[handedFar[0].file], handedFar[0].line);
         else if (handedFar.length > 1) {
           for (let i = 0; i < handedFar.length; i++) this.named.push(handedFar[i]);
+          this.rankNames();
+        } else if (ownFar.length === 1) this.goTo(index.files[ownFar[0].file], ownFar[0].line);   // a class of another file, last of all
+        else if (ownFar.length > 1) {
+          for (let i = 0; i < ownFar.length; i++) this.named.push(ownFar[i]);
           this.rankNames();
         }
       }
