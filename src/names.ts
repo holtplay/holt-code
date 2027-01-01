@@ -21,6 +21,8 @@ export interface Named {
    * name comes from, or something put in its place for a while: it counts when the name is declared nowhere.
    */
   handed?: boolean;
+  /** Handed, and through `this`: the first value a class gives a member it does not declare. */
+  own?: boolean;
 }
 
 const NAMES_MAX_BYTES = 1024 * 1024;
@@ -53,7 +55,7 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
   }
   if (want) {
     const at = assigned(lines, lang, want);
-    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] !== 0, handed: at[i + 1] === 2 });
+    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] !== 0, handed: at[i + 1] >= 2, own: at[i + 1] === 3 });
   }
   const syms = outline(lines, lang, name);
   for (let i = 0; i < syms.length; i++) {
@@ -569,6 +571,9 @@ function wrapped(lines: string[], lang: Language, typed: boolean, i: number, cod
  * True when a function is given to a name reached through something else, wherever the line stands: a function of
  * a module or of an object that another function sets up. `lead` is the line up to the name, `after` what follows.
  */
+/** A class starts on this line: class A {, = class {, => class extends B {, class A with its bracket below. Not a comment. */
+const CLASS = /^(?!\s*(?:\/\/|\*|\/\*))(?:.*[^\w$.])?class(?:\s+[\w$]+)?\s*(?:[{<]|extends\b|implements\b|$)/;
+
 function handed(ts: boolean, lead: string, after: string): boolean {
   if (!ts && /^function\s+[\w.]*[.:]$/.test(lead)) return after.charCodeAt(0) === 40;   // Lua: function mod.NAME(, function obj:NAME(
   if (!/^[\w$]+(?:\.[\w$]+)*\.$/.test(lead) || after.charCodeAt(0) !== 61) return false;   // mod.NAME =, a.b.NAME =: at the start of its line
@@ -793,6 +798,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     }
     if (byValue && valued && (HEADER.test(raw) || /^\s*[\w.:-]+\s*\(\)\s*\{/.test(raw))) valued = false;   // another function starts
     if (byValue && through && /^\s*(class|module)\b/.test(raw)) through = false;   // another class starts
+    if (ts && through && ((/^[A-Za-z_$]/.test(raw) && !/^[\w$.]+\.prototype\b/.test(raw)) || (raw.indexOf('class') >= 0 && CLASS.test(raw)) || /^\s*(?:export\s+|default\s+)*function\s+[A-Z]/.test(raw))) through = false;   // another class, or another statement of the file
     if (lists && remark) {   // inside a comment of several lines that began in a list: no name is read there
       const shut = raw.indexOf('*/');
       if (shut >= 0) {   // */ C,
@@ -818,7 +824,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
     const code = blank(raw, lang);
     const first = /^\s*([\w$]+)/.exec(code);
     const head = first ? first[1] : '';
-    let tried = 0, hand = false;
+    let tried = 0, hand = false, mine = false, opener = false;
     for (let at = code.indexOf(name); at >= 0 && tried < 8; at = code.indexOf(name, at + 1)) {
       const end = at + name.length;
       const php = L === 'PHP' && at > 0 && code.charCodeAt(at - 1) === 36;   // $name: the sign is not of the name
@@ -881,16 +887,21 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       }
       if (!is) {
         // mod.NAME = function (…), function mod.NAME(…): counts when nothing else on the line declares the name
-        if (!hand && (ts || L === 'Lua') && handed(ts, lead, after)) hand = true;
+        if (!hand && (ts || L === 'Lua') && handed(ts, lead, after)) { hand = true; opener = ts && lead === 'this.'; }
+        // this.NAME = …: the first in its class stands for the member, when the class declares none
+        if (!hand && ts && !through && value && (lead === 'this.' || /[{;)]\s*this\.$/.test(lead)) && after.indexOf('this.' + name) < 0) hand = mine = true;   // not this.NAME = this.NAME.bind(this)
         continue;
       }
-      hand = false;
+      hand = mine = opener = false;
       if (byValue && !member && !inner) valued = true;   // declared here: a value given further down only changes it
       if (!member && /\b(private|public|protected|internal|fileprivate|readonly|lateinit)\b[^(),;=]*$/.test(before)) member = true;   // private final String NAME; private val NAME
       out.push(i, member ? 1 : 0);
       break;
     }
-    if (hand) out.push(i, 2);
+    if (hand) {
+      out.push(i, mine ? 3 : 2);
+      if (mine || opener) through = true;
+    }
   }
   return out;
 }
