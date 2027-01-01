@@ -1,7 +1,7 @@
 // Holt Code: a read-only code viewer. Every pixel in the window is laid out here and drawn by @holtjs/stage.
 
 import type { Scene } from '@holtjs/stage';
-import { Document, FileTree, ProjectFiles, fold, isDirectory, isWordCode, matchScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
+import { Document, FileTree, ProjectFiles, fold, isDirectory, isPlainFile, isWordCode, matchScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
 import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
@@ -1426,7 +1426,7 @@ export class App {
       this.pictureList.push(file);
     }
     if (file.stamp !== stamp) {
-      const picture = this.host.readImage(path);
+      const picture = isPlainFile(path) ? this.host.readImage(path) : null;
       file.stamp = stamp;
       file.w = picture ? picture.width : 0;
       file.h = picture ? picture.height : 0;
@@ -1747,6 +1747,7 @@ export class App {
     const root = this.tree.root;
     if (!root) return;
     this.hoverFind = 0;   // a panel takes the pointer, which has not moved over this one yet
+    this.named = [];
     if (mode === 'line' || mode === 'symbols') {
       const doc = this.doc;
       if (!doc || !doc.isText) return;
@@ -1874,7 +1875,9 @@ export class App {
     this.rankedAt = Date.now();
     this.hits = [];
     this.hitPick = 0;
-    if (q.length === 0 || (q.length < 2 && q.charCodeAt(0) < 128)) return;   // one letter fits nearly every name; one character of Chinese is a word
+    // One letter fits nearly every name; one character of Chinese is a word. (Half of a character is none.)
+    const c = q.charCodeAt(0);
+    if (q.length === 0 || (q.length < 2 && (c < 0x2e80 || (c >= 0xd800 && c < 0xe000)))) return;
     const scored: { at: number; score: number }[] = [];
     for (let i = 0; i < named.length; i++) {
       const score = matchScore(named[i].lower, q);
@@ -2113,15 +2116,15 @@ export class App {
         const lineText = `:${hit.line + 1}`;
         const lineW = L.measure(FONT_UI, lineText);
         const whereX = Math.max(x + Math.round(w / 2), right - L.measure(FONT_UI, base) - lineW);
-        const baseEnd = Math.min(right - lineW, whereX + L.measure(FONT_UI, base));
         const look = iconFor(base, false, false);
         const cy = this.uiTop(y, b.rowH, FONT_CODE);
         L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
         const nameEnd = L.text(FONT_CODE, hit.path, x + this.px(36), cy, C.bright, 1, whereX - this.px(16));
         if (hit.text) L.text(FONT_CODE, hit.text, nameEnd + this.px(12), cy, C.faint, 1, whereX - this.px(16));
         const uy = this.uiTop(y, b.rowH, FONT_UI);
-        L.text(FONT_UI, base, whereX, uy, C.dim, 1, baseEnd);
-        L.text(FONT_UI, lineText, baseEnd, uy, C.faint, 1, right);
+        // The line follows where the name ended: a run stops after the character that passes its limit, which
+        // here is short of the line's place by more than any character is wide.
+        if (right - lineW - this.px(20) >= whereX) L.text(FONT_UI, lineText, L.text(FONT_UI, base, whereX, uy, C.dim, 1, right - lineW - this.px(20)), uy, C.dim, 1, right);
         continue;
       }
       const slash = hit.path.lastIndexOf('/');

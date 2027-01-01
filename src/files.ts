@@ -26,6 +26,15 @@ export function stampOf(path: string): string {
   }
 }
 
+/** True for a file with contents to read: not a folder, and not a pipe or a device, which a link may lead to and whose reading may never end. */
+export function isPlainFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 const HIDDEN = new Set(['.git', '.DS_Store', '.hg', '.svn']);
 
 function isDirectory(path: string): boolean {
@@ -169,16 +178,16 @@ export class Document {
       const st = statSync(path);
       d.bytes = st.size;
       d.stamp = `${st.mtimeMs}:${st.size}`;
+      if (!st.isFile()) {   // a pipe or a device: reading it may never end
+        d.notice = '无法读取';
+        return d;
+      }
       if (readImage && IMAGE_NAME.test(d.name)) {
         d.picture = readImage(path);
         if (d.picture) return d;
       }
       if (st.size > MAX_BYTES) {
         d.notice = '文件太大';
-        return d;
-      }
-      if (!st.isFile()) {   // a pipe or a device: reading it may never end
-        d.notice = '无法读取';
         return d;
       }
       buf = readFileSync(path);
