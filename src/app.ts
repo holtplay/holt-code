@@ -1120,16 +1120,19 @@ export class App {
    * caret. `top` and `height` are the caret's.
    */
   private field(L: Layer, font: number, text: string, x: number, ty: number, limit: number, top: number, height: number): void {
+    // Text too long for the field is cut: the caret stands after the last character drawn.
     const from = L.text(font, text, x, ty, C.bright, 1, limit);
-    let end = from;
+    let end = L.ended;
     if (this.compose) {
-      end = L.text(font, this.compose, from, ty, C.bright, 1, limit);
-      L.rect(from, top + height, end - from, Math.max(1, this.px(1)), C.dim);
+      const start = end;
+      L.text(font, this.compose, from, ty, C.bright, 1, limit);
+      if (from === start) end = L.ended;
+      L.rect(start, top + height, end - start, Math.max(1, this.px(1)), C.dim);
     }
     const w = Math.max(1, this.px(1));
     L.rect(end + 1, top, w, height, C.bright);
     // What the window is told is where the composition starts, so that the candidates stay put while it grows.
-    this.caret = { x: from + 1, y: top, w, h: height };
+    this.caret = { x: Math.min(from, end) + 1, y: top, w, h: height };
     this.caretIn = this.taking();
   }
 
@@ -2318,8 +2321,8 @@ export class App {
         if (slash > 0) L.text(FONT_UI, hit.path.slice(0, slash), nameEnd + this.px(10), uy, C.faint, 1, right);
       } else {
         const textX = x + this.px(220);
-        const nameEnd = L.text(FONT_UI, name, x + this.px(36), uy, C.text, 1, textX - this.px(60));
-        L.text(FONT_UI, `:${hit.line + 1}`, nameEnd, uy, C.faint, 1, textX - this.px(24));
+        L.text(FONT_UI, name, x + this.px(36), uy, C.text, 1, textX - this.px(60));
+        L.text(FONT_UI, `:${hit.line + 1}`, L.ended, uy, C.faint, 1, textX - this.px(8));
         const cy = this.uiTop(y, b.rowH, FONT_CODE);
         const mx = textX + L.measure(FONT_CODE, hit.text.slice(0, hit.at));
         const mw = L.measure(FONT_CODE, hit.text.slice(hit.at, hit.at + qn));
@@ -2433,8 +2436,8 @@ export class App {
     const hb = this.headBox();
     const lit = this.hoverHead || this.switcher;
     if (lit) L.rect(hb.x, hb.y, hb.w, hb.h, C.hover, this.switcher ? 0.14 : 0.08, this.px(6));
-    const nameEnd = L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), lit ? C.text : C.sideHeader, 1, W - padX - this.px(24));
-    L.icon(ICON_CHEVRON, Math.min(nameEnd + this.px(2), W - padX - this.px(16)), Math.round((this.headH - this.atlas.iconSize) / 2), lit ? C.text : C.faint);
+    L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), lit ? C.text : C.sideHeader, 1, W - padX - this.px(24));
+    L.icon(ICON_CHEVRON, Math.min(L.ended + this.px(2), W - padX - this.px(16)), Math.round((this.headH - this.atlas.iconSize) / 2), lit ? C.text : C.faint);
     L.rect(0, this.headH - 1, W, 1, C.line, this.treeScroll > 0 ? 1 : 0);
 
     const bar = this.treeBar();
@@ -2595,7 +2598,7 @@ export class App {
     // A tab that is not kept has its name set back, as it is about to be replaced.
     const color = on ? (t.kept ? C.bright : C.hover) : t.kept ? C.dim : C.faint;
     const tx = ix + icon + this.px(8);
-    if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, (closing ? c.x : right - this.px(8)) - this.px(10));
+    if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, closing ? c.x - this.px(4) : right - this.px(18));   // a name that fits its tab ends just short of the mark that closes it
     if (closing && c.x >= x0) {
       if (hot && this.hoverClose) B.rect(c.x, c.y, c.w, c.h, C.hover, 0.16, this.px(5));
       B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
