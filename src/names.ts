@@ -27,6 +27,8 @@ export interface Named {
   field?: boolean;
   /** A field written #name: only a press on #name asks after it. */
   hidden?: boolean;
+  /** A field of a class that also gives the name a value through this: it stands where that line stood. */
+  stands?: boolean;
 }
 
 const NAMES_MAX_BYTES = 1024 * 1024;
@@ -59,7 +61,7 @@ export function declared(root: string, rel: string, file: number, out: Named[], 
   }
   if (want) {
     const at = assigned(lines, lang, want);
-    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] !== 0, handed: at[i + 1] === 2 || at[i + 1] === 3, own: at[i + 1] === 3, field: at[i + 1] >= 4, hidden: at[i + 1] === 5 });
+    for (let i = 0; i < at.length; i += 2) given.push({ name: want, lower: want.toLowerCase(), inside: '', file, line: at[i], member: at[i + 1] !== 0, handed: at[i + 1] === 2 || at[i + 1] === 3, own: at[i + 1] === 3, field: at[i + 1] >= 4, hidden: at[i + 1] === 5, stands: at[i + 1] === 6 });
   }
   const syms = outline(lines, lang, name);
   for (let i = 0; i < syms.length; i++) {
@@ -665,6 +667,34 @@ function classAround(lines: string[], lang: Language, i: number, look: Look): nu
   return head;
 }
 
+/**
+ * The head of the class whose object `this` is on line `i`, or -1 when that cannot be told: the line stands in a
+ * method written directly in the body of the class, under nothing but conditions, loops and arrow functions. Not
+ * in a static method, a function or a method of an object written inside, where `this` is something else.
+ */
+export function thisClass(lines: string[], lang: Language, i: number): number {
+  if (i < 0 || i >= lines.length) return -1;
+  let own = indentOf(lines[i]), child = -1;
+  for (let j = i - 1, stop = Math.max(0, i - 4000); j >= stop && own > 0; j--) {
+    const at = indentOf(lines[j]);
+    if (at < 0 || at >= own) continue;
+    if (heads(lines[j], lang)) {
+      if (child < 0) return -1;
+      const m = blank(lines[child], lang).trim();
+      if (!m.endsWith('{') || m.indexOf('(') < 0 || /\bfunction\b/.test(m) || /^(?:(?:public|private|protected|override|async)\s+)*static\b/.test(m)) return -1;
+      return j;
+    }
+    if (child >= 0) {
+      const t = blank(lines[child], lang).trim();
+      const block = /^(?:\}\s*)?(?:if|else|for|while|switch|try|catch|finally|do|case|default)\b/.test(t) || /=>\s*[{(\[]?$/.test(t);
+      if (!block || /\bfunction\b/.test(t)) return -1;
+    }
+    child = j;
+    own = at;
+  }
+  return -1;
+}
+
 /** The head of the class line `i` of a file stands in, or -1: two lines with the same answer are of one class. */
 export function classOf(lines: string[], lang: Language, i: number): number {
   if (i < 0 || i >= lines.length) return -1;
@@ -884,6 +914,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
   let valued = false;   // a first value has been seen in this function: the later ones only change it
   let through = false;   // and one given through self in this class
   const fields: number[] = [];   // the heads of the classes that declare the name as a member
+  const fieldAt: number[] = [];   // and where in `out` the kind of that member stands, when it is one written bare (else -1)
   const look: Look = { body: new Map(), around: new Map(), head: new Map(), left: 400000 + 40 * lines.length };
   const seen: Wrap = { lines: [], left: -1 };
   const lists = LISTS.has(L);
@@ -986,13 +1017,13 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       }
       // A member written in the body of a class with no word before it: NAME = 1;  #NAME = 0;  NAME;  NAME?: T
       // (a function given to it is a method, and is found as one).
-      if (!is && ts && (lead.length === 0 || lead === '#') && /^\s/.test(raw) && (value ? !handed(true, 'a.', after) && !closes(after) : after.length === 0 || after === ';' || /^[?!]?:\s/.test(after))) {
+      if (!is && ts && (lead.length === 0 || lead === '#') && /^\s/.test(raw) && (value ? !handed(true, 'a.', after) && !closes(after) : after.length === 0 || after === ';' || (/^[?!]?:\s/.test(after) && after.indexOf('${') < 0))) {
         const head = inClass(lines, lang, i, look);
         if (head >= 0) {
           is = member = true;
           field = true;
           hidden = lead.length > 0;
-          if (fields.indexOf(head) < 0) fields.push(head);   // this.NAME = … in this class only changes it
+          if (fields.indexOf(head) < 0) { fields.push(head); fieldAt.push(hidden ? -1 : out.length + 1); }   // this.NAME = … in this class only changes it
         }
       }
       if (!is) {
@@ -1005,7 +1036,7 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       hand = mine = opener = false;
       if (ts && member && !field) {   // private NAME, constructor(private NAME): this.NAME = … in that class only changes it
         const head = classAround(lines, lang, i, look);
-        if (head >= 0 && fields.indexOf(head) < 0) fields.push(head);
+        if (head >= 0 && fields.indexOf(head) < 0) { fields.push(head); fieldAt.push(-1); }
       }
       if (field) { out.push(i, hidden ? 5 : 4); break; }
       if (byValue && !member && !inner) valued = true;   // declared here: a value given further down only changes it
@@ -1013,7 +1044,13 @@ export function assigned(lines: string[], lang: Language, name: string): number[
       out.push(i, member ? 1 : 0);
       break;
     }
-    if (hand && mine && fields.length > 0 && fields.indexOf(classAround(lines, lang, i, look)) >= 0) hand = false;   // the class declares it
+    if (hand && mine && fields.length > 0) {
+      const k = fields.indexOf(thisClass(lines, lang, i));   // only where this is an object of that class for certain
+      if (k >= 0) {   // the class declares it: the bare member stands where this line stood before such members were read
+        hand = false;
+        if (fieldAt[k] >= 0 && out[fieldAt[k]] === 4) out[fieldAt[k]] = 6;
+      }
+    }
     if (hand) {
       out.push(i, mine ? 3 : 2);
       if (mine || opener) through = true;

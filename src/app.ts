@@ -13,7 +13,7 @@ import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
   languageFor, tokenizeLine,
 } from './syntax.ts';
-import { classOf, declared, type Named } from './names.ts';
+import { classOf, declared, thisClass, type Named } from './names.ts';
 import { outline, type Sym } from './outline.ts';
 import { partnerOf } from './pair.ts';
 import { TAB, WrapMap, rowOfCol, type Rows } from './wrap.ts';
@@ -2145,9 +2145,10 @@ export class App {
         // A member written bare in a class. It is what was asked after for certain only when this.name is pressed in
         // that class; else it counts after everything that was found before such members were read.
         if (!from.member || !!s.hidden !== from.hash) continue;   // #name only for a press on #name, and only it
-        if (!same) fieldFar.push(s);
+        if (!same) (s.stands ? ownFar : fieldFar).push(s);
         else if (s.line === from.line) { if (!(lines && twice(lines[s.line] ?? '', s.name))) askedField = true; }   // name = Other.name: the press may be on either
-        else if (from.self && lines && lang && (at >= 0 || (at = classOf(lines, lang, from.line)) >= 0) && classOf(lines, lang, s.line) === at) mine = mine ?? s;
+        else if (from.self && lines && lang && (at >= 0 || (at = thisClass(lines, lang, from.line)) >= 0) && classOf(lines, lang, s.line) === at) mine = mine ?? s;
+        else if (s.stands) ownHere.push(s);   // its class gives it a value through this as well: where that line stood
         else fieldHere.push(s);
         continue;
       }
@@ -2206,13 +2207,13 @@ export class App {
           this.rankNames();
         } else if (askedOwn) this.closePalette();   // asked of the line that gives it first: nothing moves
         else if (o) this.goTo(index.files[o.file], o.line);
-        else if (askedField) this.closePalette();   // asked of the line that declares it
-        else if (f) this.goTo(index.files[f.file], f.line);   // a member of some class of this file
         else if (ownFar.length === 1) this.goTo(index.files[ownFar[0].file], ownFar[0].line);   // a class of another file
         else if (ownFar.length > 1) {
           for (let i = 0; i < ownFar.length; i++) this.named.push(ownFar[i]);
           this.rankNames();
-        } else if (fieldFar.length === 1) this.goTo(index.files[fieldFar[0].file], fieldFar[0].line);   // a member of a class of another file, last of all
+        } else if (askedField) this.closePalette();   // asked of the line that declares it
+        else if (f) this.goTo(index.files[f.file], f.line);   // a member of some class of this file
+        else if (fieldFar.length === 1) this.goTo(index.files[fieldFar[0].file], fieldFar[0].line);   // or of another file, last of all
         else if (fieldFar.length > 1) {
           for (let i = 0; i < fieldFar.length; i++) this.named.push(fieldFar[i]);
           this.rankNames();
