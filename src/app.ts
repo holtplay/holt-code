@@ -482,6 +482,7 @@ export class App {
     this.palette = null;
     this.pick = -1;
     this.hoverHead = false;
+    this.hoverFind = 0;   // the pointer may have been over a choice of the panel that is gone
     if (isDirectory(clean)) {
       this.host.leaving();
       this.tree.open(clean);
@@ -1679,6 +1680,7 @@ export class App {
   private openSwitcher(): void {
     if (this.inPlace()) this.lineBack();
     this.palette = null;
+    this.hoverFind = 0;
     this.recents = this.host.recent();
     this.switcher = true;
     this.pick = -1;
@@ -3205,13 +3207,13 @@ export class App {
     }
     if ((id === CMD_FIND_CASE || id === CMD_FIND_WORD) && this.palette === 'search') {
       // The search of the project has the same two choices as find: its list starts over, and so does find's in
-      // the file under it, which stays where it is.
+      // the file under it, which is not moved: the match in hand stays so, or the next after it is.
       if (id === CMD_FIND_CASE) this.findCase = !this.findCase;
       else this.findWord = !this.findWord;
       this.requery();
       const was = this.matches[this.matchIndex];
       this.search(false);
-      if (was) this.matchIndex = this.matches.findIndex((m) => m.line === was.line && m.col === was.col);
+      if (was && this.matches.length > 0) this.matchIndex = Math.max(0, this.matches.findIndex((m) => m.line > was.line || (m.line === was.line && m.col >= was.col)));
       return;
     }
     if (this.switcher || this.palette) return;
