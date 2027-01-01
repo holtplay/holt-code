@@ -1931,7 +1931,7 @@ export class App {
       if (letter && s.lower !== q) continue;
       const score = nameScore(s.lower, q);
       // Of two names that differ only in their capitals, the one written as the query is comes first.
-      if (score >= 0) scored.push({ at: i, score: s.name === this.query ? score + 0.5 : s.name.endsWith('.' + this.query) ? score + 0.05 : score });
+      if (score >= 0) scored.push({ at: i, score: s.name === this.query ? score + 0.5 : s.name.endsWith('.' + this.query) ? score + 0.055 : score });
     }
     scored.sort((a, b) => b.score - a.score || a.at - b.at);
     const n = Math.min(HITS_MAX, scored.length);
