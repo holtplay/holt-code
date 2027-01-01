@@ -316,6 +316,11 @@ export class App {
   private hitScroll = 0;
   /** How far the wheel has turned over the list beyond the last whole row, in pixels. */
   private hitTurn = 0;
+  /** The row the list showed from when its bar was taken in hand. */
+  private hitHeld = 0;
+  /** How long the list was then, and where the pointer last was with the bar in hand. */
+  private hitHeldOf = 0;
+  private hitHeldY = 0;
   private index: ProjectFiles | null = null;
   /** How many files of the index the search has read. */
   private scanned = 0;
@@ -1786,6 +1791,7 @@ export class App {
     const root = this.tree.root;
     if (!root) return;
     this.hoverFind = 0;   // a panel takes the pointer, which has not moved over this one yet
+    if (this.drag === 'hitBar') this.drag = null;   // the bar of another list is not this one's
     this.named = [];
     this.defining = null;
     if (mode === 'line' || mode === 'symbols') {
@@ -3203,6 +3209,7 @@ export class App {
       return;
     }
 
+    if (this.drag === 'hitBar' && (!this.palette || this.palette === 'line')) this.drag = null;   // its list is gone
     if (kind === POINTER_UP) {
       if (button !== 0 && this.drag) return;   // another button's release: what the main one holds stays held
       this.dropTab();
@@ -3227,17 +3234,36 @@ export class App {
     }
 
     if (this.palette) {
-      const bar = this.palette === 'line' ? null : this.hitBar(this.paletteBox());
+      const box = this.paletteBox();
+      const bar = this.palette === 'line' ? null : this.hitBar(box);
       if (kind === POINTER_MOVE && this.drag === 'hitBar') {
-        // The bar is in hand: the list follows it, whatever the pointer passes over.
-        if (bar && bar.track > bar.h) this.scrollHits(Math.round(((y - this.dragOffset - bar.top) / (bar.track - bar.h)) * (this.hits.length - PALETTE_ROWS)));
+        // The bar is in hand: the list goes as far from where it was taken as the pointer has, whatever it passes over
+        // and however the list has grown since.
+        if (this.hits.length !== this.hitHeldOf) {
+          // The list is another length than when the bar was taken: it is taken anew where the pointer last was, and does not leap.
+          this.hitHeld = this.hitScroll;
+          this.hitHeldOf = this.hits.length;
+          this.dragOffset = this.hitHeldY;
+        }
+        if (bar) this.scrollHits(Math.round(this.hitHeld + ((y - this.dragOffset) / (bar.track - bar.h)) * (this.hits.length - box.shown)));
+        this.hitHeldY = y;
         this.hitTurn = 0;
         return;
       }
-      if (kind === POINTER_DOWN && button === 0 && !second && this.inRect(bar, x, y, this.px(4))) {
+      // Beside the bar too, as far as the rows go and no further.
+      const onBar = !!bar && this.inRect(bar, x, y, this.px(4)) && x < box.x + box.w && y >= bar.top && y < bar.top + bar.track;
+      if (kind === POINTER_DOWN && button === 0 && !second && onBar) {
         this.drag = 'hitBar';
-        this.dragOffset = y - bar!.y;
+        this.dragOffset = y;
+        this.hitHeld = this.hitScroll;
+        this.hitHeldOf = this.hits.length;
+        this.hitHeldY = y;
         this.defining = null;   // the list is in use: it stays
+        return;
+      }
+      if (kind === POINTER_MOVE && onBar) {
+        this.hoverFind = 0;
+        this.host.setCursor(0);   // a press here takes no row
         return;
       }
       const at = this.palette === 'line' ? -1 : this.hitAt(x, y);
@@ -3503,6 +3529,7 @@ export class App {
         // As far as the wheel turned, like the code: a touch of the trackpad is many small turns, a notch of a mouse one large one.
         if (this.hitTurn * dy < 0) this.hitTurn = 0;   // turned back: part of a row the other way is not to be undone first
         this.hitTurn += dy;
+        this.defining = null;   // the list is in use: it stays
         const rows = Math.trunc(this.hitTurn / this.paletteBox().rowH);
         this.hitTurn %= this.paletteBox().rowH;
         const most = Math.max(0, this.hits.length - PALETTE_ROWS);
