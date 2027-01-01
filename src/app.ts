@@ -2115,16 +2115,18 @@ export class App {
         // A long file name is cut, not the line after it.
         const lineText = `:${hit.line + 1}`;
         const lineW = L.measure(FONT_UI, lineText);
-        const whereX = Math.max(x + Math.round(w / 2), right - L.measure(FONT_UI, base) - lineW);
+        const half = x + Math.round(w / 2);
+        const fits = right - L.measure(FONT_UI, base) - lineW >= half;
+        const whereX = fits ? right - L.measure(FONT_UI, base) - lineW : half;
         const look = iconFor(base, false, false);
         const cy = this.uiTop(y, b.rowH, FONT_CODE);
         L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
         const nameEnd = L.text(FONT_CODE, hit.path, x + this.px(36), cy, C.bright, 1, whereX - this.px(16));
         if (hit.text) L.text(FONT_CODE, hit.text, nameEnd + this.px(12), cy, C.faint, 1, whereX - this.px(16));
         const uy = this.uiTop(y, b.rowH, FONT_UI);
-        // The line follows where the name ended: a run stops after the character that passes its limit, which
-        // here is short of the line's place by more than any character is wide.
-        if (right - lineW - this.px(20) >= whereX) L.text(FONT_UI, lineText, L.text(FONT_UI, base, whereX, uy, C.dim, 1, right - lineW - this.px(20)), uy, C.dim, 1, right);
+        // The line follows where the name ended. A name too long is cut: a run stops after the character that
+        // passes its limit, which is short of the line's place by more than any character is wide.
+        if (fits || right - lineW - this.px(20) >= whereX) L.text(FONT_UI, lineText, L.text(FONT_UI, base, whereX, uy, C.dim, 1, fits ? right : right - lineW - this.px(20)), uy, C.dim, 1, right);
         continue;
       }
       const slash = hit.path.lastIndexOf('/');
