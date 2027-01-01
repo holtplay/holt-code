@@ -354,8 +354,42 @@ function snippet(rel: string, line: number, text: string, start: number, at: num
   return { path: rel, line, col: at - start, text: (cut ? '…' : '') + shown, at: at - from + (cut ? 1 : 0) };
 }
 
-/** Lines of one file that contain `query` (already folded), the first match of each line. */
-export function searchFile(root: string, rel: string, query: string, max: number): Hit[] {
+/** What Unicode has for a letter, a mark set on one, or a digit. */
+const LETTER = /[\p{L}\p{M}\p{N}]/u;
+
+/**
+ * Whether a word goes on through the character at `i` of a line (`i` may be the second half of one): it is a
+ * letter of a name, or past ASCII a letter by Unicode, but not of a script that is written without spaces
+ * between words (Chinese, Japanese, Thai and their neighbours), where a character ends a word as a space does.
+ */
+export function wordGoesOn(s: string, i: number): boolean {
+  let c = s.charCodeAt(i);
+  if (c < 128) return isWordCode(c);
+  let ch = s.charAt(i);
+  // Half of a character past the first plane: the whole of it, when the other half is there.
+  if (c >= 0xdc00 && c < 0xe000 && i > 0 && s.charCodeAt(i - 1) >= 0xd800 && s.charCodeAt(i - 1) < 0xdc00) { i--; c = s.charCodeAt(i); }
+  if (c >= 0xd800 && c < 0xdc00 && s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) < 0xe000) {
+    ch = s.slice(i, i + 2);
+    c = s.codePointAt(i)!;
+  }
+  if (c >= 0xd800 && c < 0xe000) return false;   // a half alone
+  if ((c >= 0xe00 && c <= 0x109f) || (c >= 0x1780 && c <= 0x17ff)) return false;   // Thai, Lao, Tibetan, Burmese; Khmer
+  if (c >= 0x2e80 && c <= 0xa4cf) return c >= 0x3130 && c <= 0x318f;   // Chinese, Japanese, Yi; the Korean letters among them
+  if ((c >= 0xf900 && c <= 0xfaff) || (c >= 0xff66 && c <= 0xff9f) || c >= 0x20000) return false;
+  if (c >= 0xfe00 && c <= 0xfe0f) return false;   // what only chooses how the character before it is drawn
+  return LETTER.test(ch);
+}
+
+/** Whether a character is part of a word of code: a letter, a digit, _ or $. */
+export function isWordCode(c: number): boolean {
+  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
+}
+
+/**
+ * Lines of one file that contain `query`, the first match of each line. `exact` takes capitals as they are written
+ * (otherwise `query` comes already folded); `whole` takes only whole words, as find in a file does.
+ */
+export function searchFile(root: string, rel: string, query: string, max: number, exact = false, whole = false): Hit[] {
   const out: Hit[] = [];
   if (IMAGE_NAME.test(rel)) return out;
   let buf;
@@ -368,27 +402,37 @@ export function searchFile(root: string, rel: string, query: string, max: number
   }
   if (buf.subarray(0, 8192).includes(0)) return out;
   const text = buf.toString('utf8');
-  const low = text.toLowerCase();
+  const n = query.length;
+  const wordStart = whole && wordGoesOn(query, 0), wordEnd = whole && wordGoesOn(query, n - 1);
+  const low = exact ? text : text.toLowerCase();
   if (low.length !== text.length) {
     // Some character changes length in lower case: fold line by line, as find in a file does.
     let start = 0;
     for (let line = 0; start <= text.length && out.length < max; line++) {
       let end = text.indexOf('\n', start);
       if (end < 0) end = text.length;
-      const at = fold(text.slice(start, end)).indexOf(query);
+      const at = wordAt(fold(text.slice(start, end)), query, 0, wordStart, wordEnd);
       if (at >= 0) out.push(snippet(rel, line, text, start, start + at, end));
       start = end + 1;
     }
     return out;
   }
-  let at = low.indexOf(query);
+  let at = wordAt(low, query, 0, wordStart, wordEnd);
   let line = 0, start = 0;
   while (at >= 0 && out.length < max) {
     for (let nl = text.indexOf('\n', start); nl >= 0 && nl < at; nl = text.indexOf('\n', start)) { line++; start = nl + 1; }
     let end = text.indexOf('\n', at);
     if (end < 0) end = text.length;
     out.push(snippet(rel, line, text, start, at, end));
-    at = low.indexOf(query, end);
+    at = wordAt(low, query, end, wordStart, wordEnd);
   }
   return out;
+}
+
+/** Where `query` next stands in `hay` from `from` on, as a whole word at the ends that `wordStart` and `wordEnd` name. */
+function wordAt(hay: string, query: string, from: number, wordStart: boolean, wordEnd: boolean): number {
+  const n = query.length;
+  let at = hay.indexOf(query, from);
+  while (at >= 0 && ((wordStart && at > 0 && wordGoesOn(hay, at - 1)) || (wordEnd && at + n < hay.length && wordGoesOn(hay, at + n)))) at = hay.indexOf(query, at + 1);
+  return at;
 }

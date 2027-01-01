@@ -1,7 +1,7 @@
 // Holt Code: a read-only code viewer. Every pixel in the window is laid out here and drawn by @holtjs/stage.
 
 import type { Scene } from '@holtjs/stage';
-import { Document, FileTree, ProjectFiles, fold, isDirectory, matchScore, parentOf, searchFile, stampOf, type Hit, type TreeNode } from './files.ts';
+import { Document, FileTree, ProjectFiles, fold, isDirectory, isWordCode, matchScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
 import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
@@ -201,37 +201,6 @@ interface MenuItem { label: string; id: number }
 const SESSION_TABS = 30;
 const HITS_MAX = 300;
 const PALETTE_ROWS = 12;
-
-/** Whether a character is part of a word of code: a letter, a digit, _ or $. */
-/** What Unicode has for a letter, a mark set on one, or a digit. */
-const LETTER = /[\p{L}\p{M}\p{N}]/u;
-
-/**
- * Whether a word goes on through the character at `i` of a line (`i` may be the second half of one): it is a
- * letter of a name, or past ASCII a letter by Unicode, but not of a script that is written without spaces
- * between words (Chinese, Japanese, Thai and their neighbours), where a character ends a word as a space does.
- */
-function wordGoesOn(s: string, i: number): boolean {
-  let c = s.charCodeAt(i);
-  if (c < 128) return isWordCode(c);
-  let ch = s.charAt(i);
-  // Half of a character past the first plane: the whole of it, when the other half is there.
-  if (c >= 0xdc00 && c < 0xe000 && i > 0 && s.charCodeAt(i - 1) >= 0xd800 && s.charCodeAt(i - 1) < 0xdc00) { i--; c = s.charCodeAt(i); }
-  if (c >= 0xd800 && c < 0xdc00 && s.charCodeAt(i + 1) >= 0xdc00 && s.charCodeAt(i + 1) < 0xe000) {
-    ch = s.slice(i, i + 2);
-    c = s.codePointAt(i)!;
-  }
-  if (c >= 0xd800 && c < 0xe000) return false;   // a half alone
-  if ((c >= 0xe00 && c <= 0x109f) || (c >= 0x1780 && c <= 0x17ff)) return false;   // Thai, Lao, Tibetan, Burmese; Khmer
-  if (c >= 0x2e80 && c <= 0xa4cf) return c >= 0x3130 && c <= 0x318f;   // Chinese, Japanese, Yi; the Korean letters among them
-  if ((c >= 0xf900 && c <= 0xfaff) || (c >= 0xff66 && c <= 0xff9f) || c >= 0x20000) return false;
-  if (c >= 0xfe00 && c <= 0xfe0f) return false;   // what only chooses how the character before it is drawn
-  return LETTER.test(ch);
-}
-
-function isWordCode(c: number): boolean {
-  return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127;
-}
 
 interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
 
@@ -1181,11 +1150,47 @@ export class App {
     return { x: right - side, y: this.tabH + Math.round((this.barH - side) / 2), w: side, h: side };
   }
 
-  /** One of find's two choices, at the right end of its field: 1 capitals, then 2 whole words. */
-  private findChoice(which: number): Box {
-    const f = this.findField();
+  /**
+   * One of find's two choices, at the right end of its field: 1 capitals, then 2 whole words. The field is the one
+   * in the bar, or while the project is searched the one of that panel.
+   */
+  private findChoice(which: number, panel = this.palette === 'search'): Box {
+    let f = this.findField();
+    if (panel) {
+      const b = this.paletteBox();
+      f = { x: b.x, y: b.y, w: b.w - this.px(8), h: b.inputH };
+    }
     const side = this.px(20);
     return { x: f.x + f.w - this.px(4) - (3 - which) * side - (2 - which) * this.px(2), y: f.y + Math.round((f.h - side) / 2), w: side, h: side };
+  }
+
+  /** Find's two choices: letters as they are written, and whole words (the letters with a line that ends them). */
+  private drawChoices(B: Layer, panel: boolean): void {
+    // The pointer is over the ones of the panel while it is open, and not over the bar's under it.
+    const hover = panel === (this.palette === 'search') ? this.hoverFind : 0;
+    for (let which = 1; which <= 2; which++) {
+      const b = this.findChoice(which, panel);
+      const on = which === 1 ? this.findCase : this.findWord;
+      const label = which === 1 ? 'Aa' : 'ab';
+      if (on) B.rect(b.x, b.y, b.w, b.h, C.accent, 0.3, this.px(4));
+      else if (hover === which) B.rect(b.x, b.y, b.w, b.h, C.hover, 0.16, this.px(4));
+      const color = on || hover === which ? C.bright : C.dim;
+      const tw = B.measure(FONT_UI, label);
+      const tx = b.x + Math.round((b.w - tw) / 2);
+      B.text(FONT_UI, label, tx, this.uiTop(b.y, b.h, FONT_UI) - (which === 2 ? this.px(1) : 0), color);
+      if (which === 2) {
+        const ly = b.y + b.h - this.px(4), one = Math.max(1, this.px(1));
+        B.rect(tx - one, ly, tw + one * 2, one, color);
+        B.rect(tx - one, ly - this.px(2), one, this.px(2), color);
+        B.rect(tx + tw, ly - this.px(2), one, this.px(2), color);
+      }
+    }
+  }
+
+  /** Which of the bar's two choices is at a point: 1, 2, or 0 for neither (or while find is not shown). */
+  private findChoiceAt(x: number, y: number): number {
+    if (!this.findOpen || !this.doc || !this.doc.isText) return 0;
+    return this.inRect(this.findChoice(1, false), x, y) ? 1 : this.inRect(this.findChoice(2, false), x, y) ? 2 : 0;
   }
 
   private findField(): { x: number; y: number; w: number; h: number } {
@@ -1714,7 +1719,8 @@ export class App {
     this.hoverRow = this.rowAt(this.mx, this.my);
     this.hoverTabAt(this.mx, this.my);
     this.hoverHead = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.headBox(), this.mx, this.my);
-    this.host.setCursor(this.overDivider(this.mx) ? 2 : this.hoverHead ? 1 : this.inCode(this.mx, this.my) ? 3 : 0);
+    this.hoverFind = this.findChoiceAt(this.mx, this.my);
+    this.host.setCursor(this.overDivider(this.mx) ? 2 : this.hoverHead || this.hoverFind ? 1 : this.inCode(this.mx, this.my) ? 3 : 0);
   }
 
   // ---- going to a file by name, searching the project --------------------------------------------------------------
@@ -1744,6 +1750,7 @@ export class App {
       return;
     }
     this.closeSwitcher();
+    this.hoverFind = 0;   // the pointer has not moved over the panel yet
     const picked = mode === 'search' ? this.selectedText() : '';
     if (picked && !picked.includes('\n')) this.query = picked;
     else if (!this.palette || this.inPlace()) this.query = '';   // changing between these two keeps what was typed
@@ -1929,9 +1936,9 @@ export class App {
       // The list fills in while the project is being listed, a few times a second and once at the end.
       if (this.palette === 'files' && this.asked().name.length > 0 && (index.done || Date.now() - this.rankedAt > 150)) this.rank();
     }
-    const q = fold(this.query);
+    const q = this.findCase ? this.query : fold(this.query);
     while (this.searching() && this.scanned < index.files.length && Date.now() < deadline) {
-      for (const hit of searchFile(index.root, index.files[this.scanned++], q, 20)) this.hits.push(hit);
+      for (const hit of searchFile(index.root, index.files[this.scanned++], q, 20, this.findCase, this.findWord)) this.hits.push(hit);
     }
   }
 
@@ -2016,10 +2023,13 @@ export class App {
 
     const ty = this.uiTop(b.y, b.inputH, FONT_UI);
     const count = search && this.query.length >= 2 ? `${this.hits.length}${this.hits.length >= HITS_MAX ? '+' : ''}` : '';
-    const countW = count ? L.measure(FONT_UI, count) + this.px(16) : 0;
+    const countW = count ? L.measure(FONT_UI, count) + this.px(10) : 0;
+    // The search has find's two choices at the end of its field, and the count before them.
+    const end = search ? this.findChoice(1, true).x : b.x + b.w - this.px(8);
     L.icon(search ? ICON_SEARCH : ICON_FILE, b.x + this.px(14), b.y + Math.round((b.inputH - icon) / 2), C.dim);
-    this.field(L, FONT_UI, this.query, b.x + this.px(42), ty, b.x + b.w - countW - this.px(16), b.y + this.px(13), b.inputH - this.px(26));
-    if (count) L.text(FONT_UI, count, b.x + b.w - countW, ty, this.hits.length || this.searching() ? C.dim : C.bad);
+    this.field(L, FONT_UI, this.query, b.x + this.px(42), ty, end - countW - this.px(8), b.y + this.px(13), b.inputH - this.px(26));
+    if (count) L.text(FONT_UI, count, end - countW, ty, this.hits.length || this.searching() ? C.dim : C.bad);
+    if (search) this.drawChoices(L, true);
     if (b.shown > 0) L.rect(b.x, b.y + b.inputH - 1, b.w, 1, C.panelEdge);
     if (this.searching() && this.index) {
       // How much of the project has been read so far.
@@ -2094,7 +2104,6 @@ export class App {
     if (line > 0) this.showLine(line);
     if (!search || !this.doc || !this.doc.isText) return;
     this.findQuery = q;
-    this.findCase = this.findWord = false;   // the search of the project matched as find does without its choices
     this.findOpen = true;
     this.focus = 'code';
     this.search(false);
@@ -2708,7 +2717,7 @@ export class App {
       const active = this.focus === 'find';
       B.rect(f.x, f.y, f.w, f.h, active ? C.accent : C.line, 1, this.px(6));
       B.rect(f.x + 1, f.y + 1, f.w - 2, f.h - 2, C.field, 1, this.px(5));
-      const first = this.findChoice(1);
+      const first = this.findChoice(1, false);
       let count = this.findQuery ? `${this.matchIndex + 1}/${this.matches.length}` : '';
       let countW = count ? B.measure(FONT_UI, count) + this.px(10) : 0;
       // In a narrow field the count gives way to what is being typed (by the field's width, not by the count's:
@@ -2719,24 +2728,7 @@ export class App {
       if (active && !this.palette) this.field(B, FONT_UI, this.findQuery, f.x + this.px(9), fy, textEnd, f.y + this.px(6), f.h - this.px(12));
       else B.text(FONT_UI, this.findQuery, f.x + this.px(9), fy, C.bright, 1, textEnd);
       if (count) B.text(FONT_UI, count, first.x - countW, fy, this.matches.length ? C.dim : C.bad);
-      // The two choices: letters as they are written, and whole words (the letters with a line that ends them).
-      for (let which = 1; which <= 2; which++) {
-        const b = which === 1 ? first : this.findChoice(2);
-        const on = which === 1 ? this.findCase : this.findWord;
-        const label = which === 1 ? 'Aa' : 'ab';
-        if (on) B.rect(b.x, b.y, b.w, b.h, C.accent, 0.3, this.px(4));
-        else if (this.hoverFind === which) B.rect(b.x, b.y, b.w, b.h, C.hover, 0.16, this.px(4));
-        const color = on || this.hoverFind === which ? C.bright : C.dim;
-        const tw = B.measure(FONT_UI, label);
-        const tx = b.x + Math.round((b.w - tw) / 2);
-        B.text(FONT_UI, label, tx, this.uiTop(b.y, b.h, FONT_UI) - (which === 2 ? this.px(1) : 0), color);
-        if (which === 2) {
-          const ly = b.y + b.h - this.px(4), one = Math.max(1, this.px(1));
-          B.rect(tx - one, ly, tw + one * 2, one, color);
-          B.rect(tx - one, ly - this.px(2), one, this.px(2), color);
-          B.rect(tx + tw, ly - this.px(2), one, this.px(2), color);
-        }
-      }
+      this.drawChoices(B, false);
     }
 
     const v = this.codeBarV();
@@ -2826,9 +2818,13 @@ export class App {
 
     if (this.palette) {
       const at = this.palette === 'line' ? -1 : this.hitAt(x, y);
-      if (kind === POINTER_MOVE) this.host.setCursor(at >= 0 ? 1 : 0);
-      else if (button === 0) {
-        if (at >= 0) this.take(at);
+      const choice = this.palette !== 'search' ? 0 : this.inRect(this.findChoice(1), x, y) ? 1 : this.inRect(this.findChoice(2), x, y) ? 2 : 0;
+      if (kind === POINTER_MOVE) {
+        this.hoverFind = choice;
+        this.host.setCursor(at >= 0 || choice ? 1 : 0);
+      } else if (button === 0) {
+        if (choice) this.command(choice === 1 ? CMD_FIND_CASE : CMD_FIND_WORD);
+        else if (at >= 0) this.take(at);
         else if (!this.inRect(this.paletteBox(), x, y)) this.closePalette(true);   // a press elsewhere leaves the line that was gone to
       }
       return;
@@ -2882,8 +2878,7 @@ export class App {
       if (!this.tree.root) this.pick = this.welcomeRowAt(x, y);
       this.hoverHead = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.headBox(), x, y);
       this.hoverEye = this.inRect(this.eyeBox(), x, y);
-      const finding = this.findOpen && !!this.doc && this.doc.isText;
-      this.hoverFind = !finding ? 0 : this.inRect(this.findChoice(1), x, y) ? 1 : this.inRect(this.findChoice(2), x, y) ? 2 : 0;
+      this.hoverFind = this.findChoiceAt(x, y);
       const run = this.overDivider(x) ? null : this.runAt(x, y);
       const pic = run || this.overDivider(x) ? null : this.pictureAt(x, y);
       this.hoverLink = run ? run.link : pic ? pic.link : '';
@@ -3206,6 +3201,17 @@ export class App {
         if (this.inPlace()) this.closePalette();
         this.openPalette(mode);
       }
+      return;
+    }
+    if ((id === CMD_FIND_CASE || id === CMD_FIND_WORD) && this.palette === 'search') {
+      // The search of the project has the same two choices as find: its list starts over, and so does find's in
+      // the file under it, which stays where it is.
+      if (id === CMD_FIND_CASE) this.findCase = !this.findCase;
+      else this.findWord = !this.findWord;
+      this.requery();
+      const was = this.matches[this.matchIndex];
+      this.search(false);
+      if (was) this.matchIndex = this.matches.findIndex((m) => m.line === was.line && m.col === was.col);
       return;
     }
     if (this.switcher || this.palette) return;
