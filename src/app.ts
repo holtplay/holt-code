@@ -13,6 +13,7 @@ import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
   languageFor, tokenizeLine,
 } from './syntax.ts';
+import { declared, type Named } from './names.ts';
 import { outline, type Sym } from './outline.ts';
 import { partnerOf } from './pair.ts';
 import { TAB, WrapMap, rowOfCol, type Rows } from './wrap.ts';
@@ -72,6 +73,7 @@ export const CMD_TOGGLE_PREVIEW = 26;
 export const CMD_GO_TO_SYMBOL = 27;
 export const CMD_FIND_CASE = 28;
 export const CMD_FIND_WORD = 29;
+export const CMD_GO_TO_NAME = 30;
 
 // The faces of a Markdown page (markdown.ts F_*), as fonts of the atlas: body, bold, italic, code, three sizes of heading.
 const FONT_MD = 5, FONT_MD_BOLD = 6, FONT_MD_ITALIC = 7, FONT_MD_H1 = 8, FONT_MD_H2 = 9, FONT_MD_H3 = 10;
@@ -200,6 +202,7 @@ interface MenuItem { label: string; id: number }
 
 const SESSION_TABS = 30;
 const HITS_MAX = 300;
+const NAMES_MAX = 300000;
 const PALETTE_ROWS = 12;
 
 interface PictureFile { stamp: string; w: number; h: number; picture: Picture | null; seen: number; lost: boolean }
@@ -278,7 +281,7 @@ export class App {
    * The panel for going to a file by name ('files'), searching every file ('search'), going to a line ('line')
    * or to something the file declares ('symbols').
    */
-  private palette: null | 'files' | 'search' | 'line' | 'symbols' = null;
+  private palette: null | 'files' | 'search' | 'line' | 'symbols' | 'names' = null;
   /** What the file shown declares, listed when the panel for it opened. */
   private syms: Sym[] = [];
   private query = '';
@@ -289,6 +292,11 @@ export class App {
   /** How many files of the index the search has read. */
   private scanned = 0;
   private rankedAt = 0;
+  /** What the files of the project declare, as far as they have been read: `namedFiles` of the index's files. */
+  private named: Named[] = [];
+  private namedFiles = 0;
+  /** How many of them the list was last made from. */
+  private namedRanked = 0;
 
   /** Files that were shown, for going back and forward. A soft entry came from walking the tree with the arrow keys. */
   private history: { path: string; top: number; soft: boolean }[] = [];
@@ -996,7 +1004,7 @@ export class App {
   /** True while the palette still has files to list or read: the host keeps drawing frames until it is false. */
   get busy(): boolean {
     if (this.held && this.carryOn) return true;   // the strip is moving under the tab in hand
-    return !!this.palette && !!this.index && (!this.index.done || this.searching());
+    return !!this.palette && !!this.index && (!this.index.done || this.searching() || this.naming());
   }
 
   /** Files are being dragged over the window (true) or have left it (false). */
@@ -1732,7 +1740,7 @@ export class App {
     return this.palette === 'line' || this.palette === 'symbols';
   }
 
-  private openPalette(mode: 'files' | 'search' | 'line' | 'symbols'): void {
+  private openPalette(mode: 'files' | 'search' | 'line' | 'symbols' | 'names'): void {
     const root = this.tree.root;
     if (!root) return;
     this.hoverFind = 0;   // a panel takes the pointer, which has not moved over this one yet
@@ -1753,11 +1761,13 @@ export class App {
       return;
     }
     this.closeSwitcher();
-    const picked = mode === 'search' ? this.selectedText() : '';
+    const picked = mode === 'search' || mode === 'names' ? this.selectedText() : '';
     if (picked && !picked.includes('\n')) this.query = picked;
-    else if (!this.palette || this.inPlace()) this.query = '';   // changing between these two keeps what was typed
+    else if (!this.palette || this.inPlace()) this.query = '';   // changing between these keeps what was typed
     this.palette = mode;
     this.index = new ProjectFiles(root.path);   // listed again every time: files come and go
+    this.named = [];
+    this.namedFiles = 0;
     this.requery();
   }
 
@@ -1769,6 +1779,7 @@ export class App {
     this.scanned = 0;
     if (this.palette === 'files') this.rank();
     if (this.palette === 'symbols') this.rankSymbols();
+    if (this.palette === 'names') this.rankNames();
   }
 
   /**
@@ -1845,6 +1856,41 @@ export class App {
     this.keepHitInView();
     // The file showed that row: it shows it still. A line picked out before the list opened is left alone.
     if (mark === picked.line) this.showLine(this.hits[at].line + 1);
+  }
+
+  /**
+   * What the project declares that fits the query, best first, from the files read so far. A row holds the name as
+   * `path`, the name of what it is inside as `text`, and which file of the index as `at`.
+   */
+  private rankNames(): void {
+    const q = this.query.toLowerCase().replace(/\//g, ' ');
+    const named = this.named;
+    const picked = this.hits[this.hitPick];
+    const keep = this.hitPick > 0;
+    this.namedRanked = named.length;
+    this.rankedAt = Date.now();
+    this.hits = [];
+    this.hitPick = 0;
+    if (q.length < 2) return;   // one letter fits nearly every name
+    const scored: { at: number; score: number }[] = [];
+    for (let i = 0; i < named.length; i++) {
+      const score = matchScore(named[i].lower, q);
+      if (score >= 0) scored.push({ at: i, score });
+    }
+    scored.sort((a, b) => b.score - a.score || a.at - b.at);
+    const n = Math.min(HITS_MAX, scored.length);
+    for (let i = 0; i < n; i++) {
+      const s = named[scored[i].at];
+      this.hits.push({ path: s.name, line: s.line, col: 0, text: s.inside, at: s.file });
+    }
+    // A row chosen with the arrows stays chosen when more files have been read.
+    if (keep && picked) this.hitPick = Math.max(0, this.hits.findIndex((h) => h.at === picked.at && h.line === picked.line && h.path === picked.path));
+    this.keepHitInView();
+  }
+
+  /** True while files of the project are still to be read for what they declare. */
+  private naming(): boolean {
+    return this.palette === 'names' && !!this.index && this.named.length < NAMES_MAX && !(this.index.done && this.namedFiles >= this.index.files.length);
   }
 
   private linesInView(): number {
@@ -1942,6 +1988,14 @@ export class App {
     while (this.searching() && this.scanned < index.files.length && Date.now() < deadline) {
       for (const hit of searchFile(index.root, index.files[this.scanned++], q, 20, this.findCase, this.findWord)) this.hits.push(hit);
     }
+    if (this.palette === 'names') {
+      while (this.naming() && this.namedFiles < index.files.length && Date.now() < deadline) {
+        declared(index.root, index.files[this.namedFiles], this.namedFiles, this.named);
+        this.namedFiles++;
+      }
+      // The list fills in while the project is being read, a few times a second and once at the end.
+      if (this.named.length > this.namedRanked && (!this.naming() || Date.now() - this.rankedAt > 150)) this.rankNames();
+    }
   }
 
   private paletteBox(): Box & { inputH: number; rowH: number; pad: number; shown: number } {
@@ -2028,14 +2082,15 @@ export class App {
     const countW = count ? L.measure(FONT_UI, count) + this.px(10) : 0;
     // The search has find's two choices at the end of its field, and the count before them.
     const end = search ? this.findChoice(1, true).x : b.x + b.w - this.px(8);
-    L.icon(search ? ICON_SEARCH : ICON_FILE, b.x + this.px(14), b.y + Math.round((b.inputH - icon) / 2), C.dim);
+    const names = this.palette === 'names';
+    L.icon(search || names ? ICON_SEARCH : ICON_FILE, b.x + this.px(14), b.y + Math.round((b.inputH - icon) / 2), C.dim);
     this.field(L, FONT_UI, this.query, b.x + this.px(42), ty, end - countW - this.px(8), b.y + this.px(13), b.inputH - this.px(26));
     if (count) L.text(FONT_UI, count, end - countW, ty, this.hits.length || this.searching() ? C.dim : C.bad);
     if (search) this.drawChoices(L, true);
     if (b.shown > 0) L.rect(b.x, b.y + b.inputH - 1, b.w, 1, C.panelEdge);
-    if (this.searching() && this.index) {
+    if ((this.searching() || this.naming()) && this.index) {
       // How much of the project has been read so far.
-      const part = this.index.done ? this.scanned / Math.max(1, this.index.files.length) : 0;
+      const part = this.index.done ? (names ? this.namedFiles : this.scanned) / Math.max(1, this.index.files.length) : 0;
       L.rect(b.x + this.px(10), b.y + b.inputH - 1, Math.round((b.w - this.px(20)) * Math.max(0.03, part)), Math.max(1, this.px(1.5)), C.accent);
     }
 
@@ -2047,6 +2102,20 @@ export class App {
       if (!hit) break;
       const y = b.y + b.inputH + b.pad + i * b.rowH;
       if (this.hitScroll + i === this.hitPick) L.rect(x, y + 1, w, b.rowH - 2, C.accent, 0.22, this.px(6));
+      if (names) {
+        // The name, what it is declared inside, and at the right the file and line it is in.
+        const file = this.index ? this.index.files[hit.at] || '' : '';
+        const base = file.slice(file.lastIndexOf('/') + 1);
+        const where = `${base}:${hit.line + 1}`;
+        const whereX = Math.max(x + Math.round(w / 2), right - L.measure(FONT_UI, where));
+        const look = iconFor(base, false, false);
+        const cy = this.uiTop(y, b.rowH, FONT_CODE);
+        L.icon(look.icon, x + this.px(10), y + Math.round((b.rowH - icon) / 2), tone(look.color));
+        const nameEnd = L.text(FONT_CODE, hit.path, x + this.px(36), cy, C.bright, 1, whereX - this.px(16));
+        if (hit.text) L.text(FONT_CODE, hit.text, nameEnd + this.px(12), cy, C.faint, 1, whereX - this.px(16));
+        L.text(FONT_UI, where, whereX, this.uiTop(y, b.rowH, FONT_UI), C.dim, 1, right);
+        continue;
+      }
       const slash = hit.path.lastIndexOf('/');
       const name = hit.path.slice(slash + 1);
       const look = iconFor(name, false, false);
@@ -2090,6 +2159,15 @@ export class App {
       if (!hit) return;
       this.closePalette(true);
       this.showLine(hit.line + 1);
+      this.focus = 'code';
+      return;
+    }
+    if (this.palette === 'names') {
+      const file = hit && this.index ? this.index.files[hit.at] : undefined;
+      if (!hit || file === undefined) return;
+      this.closePalette();
+      this.openPath(root.path + '/' + file);
+      if (this.doc && this.doc.isText) this.showLine(hit.line + 1);
       this.focus = 'code';
       return;
     }
@@ -3196,8 +3274,8 @@ export class App {
       else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }
       return;
     }
-    if (id === CMD_GO_TO_FILE || id === CMD_SEARCH || id === CMD_GO_TO_LINE || id === CMD_GO_TO_SYMBOL) {
-      const mode = id === CMD_SEARCH ? 'search' : id === CMD_GO_TO_LINE ? 'line' : id === CMD_GO_TO_SYMBOL ? 'symbols' : 'files';
+    if (id === CMD_GO_TO_FILE || id === CMD_SEARCH || id === CMD_GO_TO_LINE || id === CMD_GO_TO_SYMBOL || id === CMD_GO_TO_NAME) {
+      const mode = id === CMD_SEARCH ? 'search' : id === CMD_GO_TO_LINE ? 'line' : id === CMD_GO_TO_SYMBOL ? 'symbols' : id === CMD_GO_TO_NAME ? 'names' : 'files';
       if (this.palette === mode) this.closePalette();
       else {
         if (this.inPlace()) this.closePalette();

@@ -40,6 +40,9 @@ shot menu-tree "$ROOT" --do menu=200,466 --do move=270,520
 shot menu-tab "$ROOT" --do command=16 --do type=app.ts --do wait=8 --do key=Enter --do command=16 --do type=paint.ts --do wait=8 --do key=Enter --do menu=640,40 --do move=700,100
 shot menu-code "$ROOT/src/app.ts" --do down=900,400 --do move=1500,640 --do up=1500,640 --do menu=1300,700
 shot word-echo "$ROOT/src/app.ts" --do dblclick=700,241
+shot names "$ROOT" --do command=30 --do type=draw --do wait=80 --do key=ArrowDown --do key=ArrowDown
+shot names-taken "$ROOT" --do command=30 --do type=wordGoesOn --do wait=80 --do key=Enter
+shot light-names "$ROOT" --do look=light --do command=30 --do type=outline --do wait=80
 shot symbols "$ROOT/src/app.ts" --do wheel=0,9000 --do command=27
 shot symbols-typed "$ROOT/src/app.ts" --do command=27 --do type=draw --do key=ArrowDown
 shot light-symbols "$ROOT/src/files.ts" --do look=light --do command=27 --do key=ArrowDown --do key=ArrowDown
