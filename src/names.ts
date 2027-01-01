@@ -665,6 +665,12 @@ function classAround(lines: string[], lang: Language, i: number, look: Look): nu
   return head;
 }
 
+/** The head of the class line `i` of a file stands in, or -1: two lines with the same answer are of one class. */
+export function classOf(lines: string[], lang: Language, i: number): number {
+  if (i < 0 || i >= lines.length) return -1;
+  return classAround(lines, lang, i, { body: new Map(), around: new Map(), head: new Map(), left: 200000 });
+}
+
 function handed(ts: boolean, lead: string, after: string): boolean {
   if (!ts && /^function\s+[\w.]*[.:]$/.test(lead)) return after.charCodeAt(0) === 40;   // Lua: function mod.NAME(, function obj:NAME(
   if (!/^[\w$]+(?:\.[\w$]+)*\.$/.test(lead) || after.charCodeAt(0) !== 61) return false;   // mod.NAME =, a.b.NAME =: at the start of its line

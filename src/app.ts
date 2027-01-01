@@ -13,7 +13,7 @@ import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
   languageFor, tokenizeLine,
 } from './syntax.ts';
-import { declared, type Named } from './names.ts';
+import { classOf, declared, type Named } from './names.ts';
 import { outline, type Sym } from './outline.ts';
 import { partnerOf } from './pair.ts';
 import { TAB, WrapMap, rowOfCol, type Rows } from './wrap.ts';
@@ -303,7 +303,7 @@ export class App {
    */
   private palette: null | 'files' | 'search' | 'line' | 'symbols' | 'names' = null;
   /** Where a name was asked after, while the project is read for the place that declares it. */
-  private defining: { path: string; line: number; member: boolean } | null = null;
+  private defining: { path: string; line: number; member: boolean; self: boolean; hash: boolean } | null = null;
   /** The press that asked: what follows it as the second of two presses is no press of its own. */
   private definePress = 0;
   /** Where the files read so far give the name asked after a value, as a constant or a variable. */
@@ -2066,6 +2066,17 @@ export class App {
   }
 
   /** True when the name a character is part of is reached through something else: a.name, a->name, a::name. */
+  /** How the name at a place is reached: 1 through this (this.name, this.#name), 2 written #name; both may hold. */
+  private reach(line: number, col: number): number {
+    const text = this.doc ? this.doc.lines[line] : undefined;
+    if (text === undefined || col < 0 || col >= text.length) return 0;
+    let a = col, how = 0;
+    while (a > 0 && isWordCode(text.charCodeAt(a - 1))) a--;
+    if (a > 0 && text.charCodeAt(a - 1) === 35) { how = 2; a--; }
+    if (a >= 5 && text.startsWith('this.', a - 5) && !(a > 5 && (isWordCode(text.charCodeAt(a - 6)) || text.charCodeAt(a - 6) === 46))) how |= 1;
+    return how;
+  }
+
   private afterDot(line: number, col: number): boolean {
     const text = this.doc ? this.doc.lines[line] : undefined;
     if (text === undefined || col < 0 || col >= text.length) return false;
@@ -2081,7 +2092,7 @@ export class App {
    * Go to where the project declares a name that stands on `line` of the file shown. The project is read as for the
    * list of its names, and the list is what is left open when the name is declared in several places or in none.
    */
-  private define(name: string, line: number, member = false): void {
+  private define(name: string, line: number, member = false, how = 0): void {
     const doc = this.doc;
     // In a shell script the sign of a value is no part of the name: $name is name.
     if (doc && doc.language.name === 'Shell') name = name.replace(/^\$+/, '');
@@ -2089,7 +2100,7 @@ export class App {
     if (this.palette) this.closePalette();
     this.openPalette('names', name);
     if (this.palette !== 'names') return;
-    this.defining = { path: doc.path, line, member };
+    this.defining = { path: doc.path, line, member, self: (how & 1) !== 0, hash: (how & 2) !== 0 };
     this.given = [];
     // A small project is read before the next frame is drawn: the list then never shows for a name declared once.
     const until = Date.now() + 60;
@@ -2123,14 +2134,23 @@ export class App {
     this.given = [];
     // A function given to a name through a dot (mod.name = function) is kept apart: it counts only when the name
     // is declared nowhere, since it may as well be something put in the place of what is declared elsewhere.
-    const handedHere: Named[] = [], handedFar: Named[] = [], ownHere: Named[] = [], ownFar: Named[] = [], fieldFar: Named[] = [];
-    let asked: Named | null = null, askedHanded = false, askedOwn = false;
+    const handedHere: Named[] = [], handedFar: Named[] = [], ownHere: Named[] = [], ownFar: Named[] = [], fieldHere: Named[] = [], fieldFar: Named[] = [];
+    let asked: Named | null = null, askedHanded = false, askedOwn = false, askedField = false, mine: Named | null = null, at = -1;
+    const lines = this.doc && this.doc.path === from.path ? this.doc.lines : null, lang = lines && this.doc ? this.doc.language : null;
     for (let i = 0; i < given.length; i++) {
       const s = given[i];
       const same = root.path + '/' + index.files[s.file] === from.path;
-      if ((s.own || s.field) && !from.member) continue;   // this.name = … and a member of a class say nothing of a name that stands alone
-      if (s.hidden && !(this.doc && this.doc.path === from.path && (this.doc.lines[from.line] ?? '').indexOf('#' + s.name) >= 0)) continue;   // #name is asked after only where #name is written
-      if (s.field && same && s.line === from.line && this.doc && this.doc.path === from.path && twice(this.doc.lines[s.line] ?? '', s.name)) continue;   // name = Other.name: the press may be on either
+      if (s.own && !from.member) continue;   // this.name = … says nothing of a name that stands alone
+      if (s.field) {
+        // A member written bare in a class. It is what was asked after for certain only when this.name is pressed in
+        // that class; else it counts after everything that was found before such members were read.
+        if (!from.member || !!s.hidden !== from.hash) continue;   // #name only for a press on #name, and only it
+        if (!same) fieldFar.push(s);
+        else if (s.line === from.line) { if (!(lines && twice(lines[s.line] ?? '', s.name))) askedField = true; }   // name = Other.name: the press may be on either
+        else if (from.self && lines && lang && (at >= 0 || (at = classOf(lines, lang, from.line)) >= 0) && classOf(lines, lang, s.line) === at) mine = mine ?? s;
+        else fieldHere.push(s);
+        continue;
+      }
       if (s.own) {   // after every function given to the name, here or in another file
         if (!same) ownFar.push(s);
         else if (s.line === from.line) askedOwn = true;
@@ -2139,7 +2159,7 @@ export class App {
         if (!same) handedFar.push(s);
         else if (s.line === from.line) askedHanded = true;
         else handedHere.push(s);
-      } else if (!same) (s.field ? fieldFar : others).push(s);   // a member written bare in a class of another file: after what this file gives
+      } else if (!same) others.push(s);
       else if (s.line === from.line) asked = s;
       else inFile.push(s);
     }
@@ -2157,16 +2177,11 @@ export class App {
     // The line asked from declares the name itself, as the kind of thing that was pressed (in `const n = this.n`
     // the line declares the variable, and a press on the member asks after something else).
     const own = !!asked && !!asked.member === from.member;
+    if (mine) { this.goTo(index.files[mine.file], mine.line); return; }   // this.name, and its class declares name
     if (!beside && !own) {
       // Nothing of that name is declared as a function or a type in the file asked in: a variable of the file is
       // nearer than a function of another file. A member may stand anywhere in its class; a variable stands above.
-      // (A member written bare in its class gives way to a function or a method of that name, wherever that is.)
-      let v = nearest(fit(count > 0 ? inFile.filter((s) => !s.field) : inFile), from.member);
-      if (v && from.member && !askedOwn) {
-        // The class asked in gives the member itself, below a class further up that has one of that name written bare.
-        const o = nearest(ownHere, false);
-        if (o && v.field && v.line < o.line) v = o;
-      }
+      const v = nearest(fit(inFile), from.member);
       if (v) { this.goTo(index.files[v.file], v.line); return; }
     }
     if (count === 0 && !here) {
@@ -2183,7 +2198,7 @@ export class App {
       } else if (asked) this.closePalette();   // the line declares it, as the other kind, and nothing else does
       else if (askedHanded) this.closePalette();   // asked of a line that gives it: nothing moves
       else {
-        const h = nearest(handedHere, true), o = handedFar.length > 0 || askedOwn ? null : nearest(ownHere, true);
+        const h = nearest(handedHere, true), o = handedFar.length > 0 || askedOwn ? null : nearest(ownHere, true), f = nearest(fieldHere, true);
         if (h) this.goTo(index.files[h.file], h.line);
         else if (handedFar.length === 1) this.goTo(index.files[handedFar[0].file], handedFar[0].line);
         else if (handedFar.length > 1) {
@@ -2191,13 +2206,15 @@ export class App {
           this.rankNames();
         } else if (askedOwn) this.closePalette();   // asked of the line that gives it first: nothing moves
         else if (o) this.goTo(index.files[o.file], o.line);
-        else if (fieldFar.length === 1) this.goTo(index.files[fieldFar[0].file], fieldFar[0].line);
-        else if (fieldFar.length > 1) {
-          for (let i = 0; i < fieldFar.length; i++) this.named.push(fieldFar[i]);
-          this.rankNames();
-        } else if (ownFar.length === 1) this.goTo(index.files[ownFar[0].file], ownFar[0].line);   // a class of another file, last of all
+        else if (askedField) this.closePalette();   // asked of the line that declares it
+        else if (f) this.goTo(index.files[f.file], f.line);   // a member of some class of this file
+        else if (ownFar.length === 1) this.goTo(index.files[ownFar[0].file], ownFar[0].line);   // a class of another file
         else if (ownFar.length > 1) {
           for (let i = 0; i < ownFar.length; i++) this.named.push(ownFar[i]);
+          this.rankNames();
+        } else if (fieldFar.length === 1) this.goTo(index.files[fieldFar[0].file], fieldFar[0].line);   // a member of a class of another file, last of all
+        else if (fieldFar.length > 1) {
+          for (let i = 0; i < fieldFar.length; i++) this.named.push(fieldFar[i]);
           this.rankNames();
         }
       }
@@ -3310,7 +3327,7 @@ export class App {
       const on = this.posAt(x, y, true).col;   // the character under the pointer, which is what a press is on
       this.dropPair();
       if (button === 0 && clicks === 1 && !second && (mods & MOD_CMD) !== 0 && on >= 0 && this.nameAt(p.line, on)) {
-        this.define(this.nameAt(p.line, on), p.line, this.afterDot(p.line, on));
+        this.define(this.nameAt(p.line, on), p.line, this.afterDot(p.line, on), this.reach(p.line, on));
         this.definePress = Date.now();
         return;
       }
@@ -3548,7 +3565,7 @@ export class App {
       if (!doc || !doc.isText || this.previewing || !at) return;
       const sel = this.selection();
       const name = sel ? this.wordSelected(sel) : this.nameAt(at.line, at.col) || this.nameAt(at.line, at.col - 1);
-      this.define(name, sel ? sel[0].line : at.line, this.afterDot(sel ? sel[0].line : at.line, sel ? sel[0].col : this.nameAt(at.line, at.col) ? at.col : at.col - 1));
+      this.define(name, sel ? sel[0].line : at.line, this.afterDot(sel ? sel[0].line : at.line, sel ? sel[0].col : this.nameAt(at.line, at.col) ? at.col : at.col - 1), this.reach(sel ? sel[0].line : at.line, sel ? sel[0].col : this.nameAt(at.line, at.col) ? at.col : at.col - 1));
       return;
     }
     if ((id === CMD_FIND_CASE || id === CMD_FIND_WORD) && this.palette === 'search') {
