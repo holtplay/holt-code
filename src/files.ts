@@ -191,6 +191,10 @@ export class Document {
   stamp = '';
   /** Its bytes are not all text: written back, they would not be what they were. It is shown, and not changed. */
   fixed = false;
+  /** It has changes, and the file was written by something else meanwhile: saving would write over that. */
+  behind = false;
+  /** The last try to write it failed. */
+  refused = false;
   /** A number for the text as it is now: another after every change, the old one again when the change is taken back. */
   version = 0;
   /** The version that is on disk. */
@@ -260,7 +264,7 @@ export class Document {
       if (line.length > max) max = line.length;
     }
     d.maxColumns = max;
-    if (returns * 2 > d.lines.length) d.eol = '\r\n';
+    if (returns * 2 > d.lines.length - (d.lastEnds ? 0 : 1)) d.eol = '\r\n';   // as most of its lines end
     return d;
   }
 
@@ -400,11 +404,19 @@ export class Document {
       this.bytes = st.size;
       this.stamp = `${st.mtimeMs}:${st.size}`;
     } catch {
+      this.refused = true;
       return false;
     }
     this.kept = this.version;
     this.run = false;
+    this.behind = this.refused = false;
     return true;
+  }
+
+  /** Let the changes go: the text counts as the one on disk, to be read again from there. */
+  forget(): void {
+    this.kept = this.version;
+    this.behind = this.refused = false;
   }
 
   /** Tokens of one line as [end, kind, end, kind, ...]; earlier lines are scanned first when needed. */

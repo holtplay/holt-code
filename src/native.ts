@@ -173,7 +173,7 @@ const hostApp: HostApp = {
   paste() {
     try {
       // The system's own tool for it; told to answer in UTF-8, which it does not do by itself in a program started from the Finder.
-      const r = spawnSync('/usr/bin/pbpaste', [], { env: { LANG: 'en_US.UTF-8', LC_CTYPE: 'en_US.UTF-8' }, maxBuffer: 64 * 1024 * 1024 });
+      const r = spawnSync('/usr/bin/pbpaste', [], { env: { LANG: 'en_US.UTF-8', LC_CTYPE: 'en_US.UTF-8' }, maxBuffer: 64 * 1024 * 1024, timeout: 3000 });
       return r.status === 0 && r.stdout ? r.stdout.toString('utf8') : '';
     } catch {
       return '';
