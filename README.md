@@ -1,6 +1,6 @@
 # Holt Code
 
-A read-only code viewer for macOS: a file tree on the left, syntax-highlighted source on the right. It is written entirely in TypeScript. Everything on screen is drawn by [`@holtjs/stage`](https://holt.js.org/stage/) on the GPU, and the program is compiled to a native executable by [tsn](https://github.com/typenoon/tsn). There is no browser, no web view and no C host.
+A code viewer for macOS with basic editing: a file tree on the left, syntax-highlighted source on the right. It is written entirely in TypeScript. Everything on screen is drawn by [`@holtjs/stage`](https://holt.js.org/stage/) on the GPU, and the program is compiled to a native executable by [tsn](https://github.com/typenoon/tsn). There is no browser, no web view and no C host.
 
 ![Holt Code showing its own source](docs/screenshot.png)
 
@@ -26,7 +26,7 @@ A read-only code viewer for macOS: a file tree on the left, syntax-highlighted s
 - Syntax highlighting, line numbers, text selection and copy (a selected word is marked wherever else it stands in view), find in file (telling capitals apart or taking only whole words, by the two marks in its field or the Edit menu), zoom, scrolling in both directions.
 - Long lines can be folded to the width of the pane (显示 → 自动换行); the rows that follow keep the line's indentation.
 - Dark and light: it follows the system's appearance, or the one chosen in the 显示 menu.
-- Read-only: it never writes to the files it shows.
+- Basic editing: a press in the code puts the caret there, and what is typed goes in (also through the system's input methods); cut, copy, paste, undo and redo; Cmd+S saves, with the line ends the file had. Until the code is pressed, and again after Escape, the keys only move the view. A tab with changes that are not saved shows a dot, is never replaced or read again from disk, and asks before it closes; when something else wrote the file meanwhile the dot turns red, and saving asks whether to write over that or read it. Nothing is written to a file unless it is saved.
 
 ## Build
 
