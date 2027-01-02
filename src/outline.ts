@@ -127,6 +127,8 @@ interface Found {
   arrow?: boolean;
   /** A function written out and given to `module.exports` at the margin. */
   whole?: boolean;
+  /** Not a declaration, but nothing it holds is one either: a sum in a bracket over several lines. */
+  unlisted?: boolean;
 }
 
 interface Open {
@@ -269,7 +271,8 @@ function startsWord(s: string, w: string): boolean {
 }
 
 /** `name = function`, `name = (…) =>`, `name = class`. */
-function assigned(s: string, at: number, lang: Language, bare: boolean): Found | null {
+function assigned(code: string[], line: number, at: number, lang: Language, bare: boolean): Found | null {
+  const s = code[line];
   if (!isStart(s.charCodeAt(at))) return null;
   const js = lang.name === 'TypeScript';
   const e = js || lang.name === 'Lua' ? pathEnd(s, at) : wordEnd(s, at);
@@ -307,7 +310,10 @@ function assigned(s: string, at: number, lang: Language, bare: boolean): Found |
       if (path) return null;   // `a.b = (` may as well begin a sum: only an arrow on the line says it is a function
       // The list of what it takes runs on; a function inside the bracket is called on the spot instead: (() => {
       const inside = rest.slice(1).trim();
-      return inside.charCodeAt(0) === 40 || inside.startsWith('function') || inside.startsWith('async') ? null : found;
+      if (inside.charCodeAt(0) === 40 || inside.startsWith('function') || inside.startsWith('async')) return null;
+      // `= (module.exports = function () {` and `= (exports.f = (a) => {` are functions all the same
+      if (/=\s*(?:async\s+)?(?:function\b|\(|[\w$]+\s*=>)/.test(inside)) return found;
+      return arrowAfter(code, line, s.trimEnd().length - rest.length) ? found : { col: at, name, kind: CALL, unlisted: true };
     }
     const k = skipSpace(rest, close);
     const ok = rest.charCodeAt(k) === 58 ? rest.indexOf('=>', k) >= 0 : rest.startsWith('=>', k);
@@ -315,6 +321,35 @@ function assigned(s: string, at: number, lang: Language, bare: boolean): Found |
   }
   if (isStart(rest.charCodeAt(0)) && rest.startsWith('=>', skipSpace(rest, wordEnd(rest, 0)))) return found;
   return null;
+}
+
+/**
+ * Whether the bracket opened at `paren` and left open on its line is closed before an arrow: `= (\n a,\n) =>`, not
+ * `= (\n a + b\n);`. A function wrapped in the bracket counts too: `= (\n memo((props) => {`.
+ */
+function arrowAfter(code: string[], line: number, paren: number): boolean {
+  let depth = 0;
+  const last = Math.min(code.length, line + 40);
+  if (code[line].slice(paren + 1).trim().length === 0) {
+    let k = line + 1;
+    while (k < last && code[k].trim().length === 0) k++;
+    if (k < last && /=>|\bfunction\b/.test(code[k])) return true;
+  }
+  for (let i = line; i < last; i++) {
+    const s = code[i];
+    for (let k = i === line ? paren : 0; k < s.length; k++) {
+      const c = s.charCodeAt(k);
+      if (c === 40) depth++;
+      else if (c === 41 && --depth === 0) {
+        let after = s.slice(k + 1).trim();
+        // the arrow may stand on a line of its own, past a remark
+        for (let n = i + 1; after.length === 0 && n < code.length && n <= i + 3; n++) after = code[n].trim();
+        // a `:` there can only begin the type of what the function gives back
+        return after.startsWith('=>') || after.charCodeAt(0) === 58;
+      }
+    }
+  }
+  return true;   // too long to tell: as before
 }
 
 /** Where a declaration that began at an opening bracket comes to: 1 a body, 2 an end without one, 0 neither. */
@@ -493,7 +528,7 @@ function declared(code: string[], line: number, from: number, sp: Spec, lang: La
     }
   }
   if (sp.assigned) {
-    const f = assigned(s, at, lang, words === 0 && !inType);
+    const f = assigned(code, line, at, lang, words === 0 && !inType);
     if (f) return f;
   }
   if (sp.brace) return braced(code, line, start, lang, top, inType, header);
@@ -614,14 +649,14 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     const parent = top ? top.index : -1;
     const last = out.length - 1;
     // The same name again right after: one function written out for each kind of thing it takes.
-    const again = f.kind === CALL && last >= 0 && last === lastCall && out[last].name === f.name && out[last].parent === parent;
-    if (!again) {
+    const again = !f.unlisted && f.kind === CALL && last >= 0 && last === lastCall && out[last].name === f.name && out[last].parent === parent;
+    if (!again && !f.unlisted) {
       const sym: Sym = { line: i, col: f.col, name: f.name, depth: open.length, parent };
       if (f.arrow) sym.arrow = true;
       if (open.some((o) => o.whole)) sym.held = true;
       out.push(sym);
     }
-    if (f.kind === CALL) {
+    if (f.kind === CALL && !f.unlisted) {
       lastCall = out.length - 1;
       lastCallIndent = indent;
       sided = false;
