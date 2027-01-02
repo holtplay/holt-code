@@ -45,7 +45,7 @@ const CORE = new Set([
   'repositoryformatversion', 'filemode', 'bare', 'logallrefupdates', 'ignorecase', 'precomposeunicode', 'symlinks', 'autocrlf',
   'eol', 'safecrlf', 'hookspath', 'fsmonitor', 'untrackedcache', 'quotepath', 'longpaths', 'protectntfs', 'protecthfs',
   'sparsecheckout', 'sparsecheckoutcone', 'commentchar', 'abbrev', 'compression', 'bigfilethreshold', 'preloadindex',
-  'sshcommand', 'editor', 'pager', 'whitespace', 'trustctime', 'checkstat', 'commitgraph', 'sharedrepository', 'worktree',
+  'sshcommand', 'editor', 'pager', 'whitespace', 'trustctime', 'checkstat', 'commitgraph', 'sharedrepository',
 ]);
 const REMOTE = new Set(['url', 'fetch', 'pushurl', 'push', 'tagopt', 'prune', 'prunetags', 'mirror', 'skipdefaultupdate', 'gh-resolved', 'followremotehead', 'pushdefault']);
 const DIFF = new Set([
@@ -65,6 +65,7 @@ const LFS_PLAIN = new Set(['repositoryformatversion', 'url', 'pushurl', 'fetchin
 const LFS_OF = new Set(['access', 'locksverify']);
 
 function trusted(settings: string): boolean {
+  if (settings.length > 0 && !settings.endsWith('\0')) return false;   // not the list that was asked for
   for (const rec of settings.split('\0')) {
     if (rec.length === 0) continue;
     const cut = rec.indexOf('\n');
@@ -75,7 +76,7 @@ function trusted(settings: string): boolean {
     if (WHOLE.has(section)) continue;
     if (section === 'core' && plain && CORE.has(name)) continue;
     if (section === 'remote' && REMOTE.has(name)) continue;
-    if (section === 'lfs' && (plain ? LFS_PLAIN : LFS_OF).has(name)) continue;
+    if (section === 'lfs' && (plain ? LFS_PLAIN.has(name) : LFS_OF.has(name) && /^https?:\/\//.test(key.slice(4)))) continue;
     if (section === 'diff' && plain && DIFF.has(name)) continue;
     if (section === 'merge' && plain && MERGE.has(name)) continue;
     if (section === 'extensions' && plain && EXTENSIONS.has(name)) continue;
@@ -161,6 +162,7 @@ export class Changes {
         if (kind === 117 && !(x === 68 && y === 68)) x = y = 85;   // in conflict; taken out on both sides, it is gone
       } else continue;
       if (sub || name.length === 0 || !name.startsWith(prefix!) || name.endsWith('/')) continue;
+      if (name.startsWith('/') || name.startsWith('../') || name.includes('/../')) continue;   // a name that leads out of the folder is no file of it
       // Gone from the folder; new to git; or changed (a file in conflict is there, and is changed).
       const status = x === 85 ? CHANGED : y === 68 || (x === 68 && y === 46) ? GONE : x === 63 || x === 65 || y === 65 ? NEW : CHANGED;
       const was = byName.get(name);
