@@ -22,8 +22,9 @@ const LIST_MAX = 3000;
 
 // git only looks, and runs nothing a repository names: no program that watches the files, none of its hooks, names
 // taken as they are written (not as patterns), and for what it shows of a file no program of the repository's to
-// turn it into text. It writes nothing either. A repository inside this one has settings of its own, and is not
-// looked into.
+// turn it into text. It writes nothing either (git-lfs, where the person has it and the repository uses it, keeps
+// its own copy of a changed file, as it does whenever git looks). A repository inside this one has settings of
+// its own, and is not looked into.
 const ONLY_LOOK = [
   '--literal-pathspecs', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
   '-c', 'diff.autoRefreshIndex=false', '-c', 'core.quotepath=false',
@@ -35,29 +36,42 @@ const PLAIN = ['--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '
 // where what is asked never comes to it (git fetches nothing: a repository that holds only part of its files, and
 // would fetch the rest, is not among these), or where it is set aside above.
 const WHOLE = new Set([
-  'branch', 'user', 'author', 'committer', 'pull', 'push', 'init', 'lfs', 'color', 'advice', 'gui', 'rebase', 'fetch', 'commit',
+  'branch', 'user', 'author', 'committer', 'pull', 'push', 'init', 'color', 'advice', 'gui', 'rebase', 'fetch', 'commit',
   'tag', 'submodule', 'status', 'format', 'apply', 'rerere', 'gc', 'maintenance', 'pack', 'index', 'feature', 'column', 'help',
-  'http', 'credential', 'url', 'gpg', 'gitflow',
+  'http', 'credential', 'url', 'gpg', 'gitflow', 'checkout', 'stash', 'i18n', 'blame', 'receive', 'transfer', 'worktree',
+  'sendemail', 'notes', 'ssh',
 ]);
 const CORE = new Set([
   'repositoryformatversion', 'filemode', 'bare', 'logallrefupdates', 'ignorecase', 'precomposeunicode', 'symlinks', 'autocrlf',
   'eol', 'safecrlf', 'hookspath', 'fsmonitor', 'untrackedcache', 'quotepath', 'longpaths', 'protectntfs', 'protecthfs',
   'sparsecheckout', 'sparsecheckoutcone', 'commentchar', 'abbrev', 'compression', 'bigfilethreshold', 'preloadindex',
-  'splitindex', 'sshcommand', 'editor', 'pager', 'whitespace', 'trustctime', 'checkstat',
+  'sshcommand', 'editor', 'pager', 'whitespace', 'trustctime', 'checkstat', 'commitgraph', 'sharedrepository', 'worktree',
 ]);
-const REMOTE = new Set(['url', 'fetch', 'pushurl', 'push', 'tagopt', 'prune', 'prunetags', 'mirror', 'skipdefaultupdate', 'gh-resolved']);
+const REMOTE = new Set(['url', 'fetch', 'pushurl', 'push', 'tagopt', 'prune', 'prunetags', 'mirror', 'skipdefaultupdate', 'gh-resolved', 'followremotehead', 'pushdefault']);
 const DIFF = new Set([
   'renames', 'algorithm', 'colormoved', 'colormovedws', 'context', 'interhunkcontext', 'relative', 'noprefix', 'mnemonicprefix',
   'submodule', 'ignoresubmodules', 'tool', 'guitool', 'renamelimit', 'wserrorhighlight', 'statgraphwidth', 'indentheuristic',
 ]);
-const MERGE = new Set(['conflictstyle', 'ff', 'tool', 'guitool', 'renamelimit', 'renames', 'log', 'autostash', 'stat']);
-const EXTENSIONS = new Set(['objectformat', 'refstorage']);
-// Of a filter, the program every changed file is passed through: only what git-lfs writes there.
-const LFS = new Set(['git-lfs clean -- %f', 'git-lfs smudge -- %f', 'git-lfs filter-process', 'true', 'false']);
+const MERGE = new Set(['conflictstyle', 'ff', 'tool', 'guitool', 'renamelimit', 'renames', 'directoryrenames', 'log', 'autostash', 'stat']);
+// Settings kept for one of several folders of a repository are read with the rest, so they may be there.
+const EXTENSIONS = new Set(['objectformat', 'refstorage', 'worktreeconfig', 'relativeworktrees']);
+// Of a filter, the program every changed file is passed through: only what git-lfs writes there. And of git-lfs's
+// own settings only those that name no program and no place to keep its files.
+const LFS = new Set([
+  'git-lfs clean -- %f', 'git-lfs smudge -- %f', 'git-lfs filter-process', 'git-lfs smudge --skip -- %f',
+  'git-lfs filter-process --skip', 'git-lfs clean %f', 'git-lfs smudge %f', 'true', 'false',
+]);
+const LFS_PLAIN = new Set(['repositoryformatversion', 'url', 'pushurl', 'fetchinclude', 'fetchexclude', 'locksverify']);
+const LFS_OF = new Set(['access', 'locksverify']);
 
+/** `settings` is what `config --list -z --show-scope` gives: where a setting is from, then its name and value. */
 function trusted(settings: string): boolean {
-  for (const rec of settings.split('\0')) {
-    if (rec.length === 0) continue;
+  const parts = settings.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    // The person's own settings, and the machine's, are theirs to make; what is passed here is known.
+    const from = parts[i], rec = parts[i + 1];
+    if (from === 'global' || from === 'system' || from === 'command') continue;
+    if (from !== 'local' && from !== 'worktree') return false;
     const cut = rec.indexOf('\n');
     const key = (cut < 0 ? rec : rec.slice(0, cut)).toLowerCase(), value = cut < 0 ? '' : rec.slice(cut + 1);
     const a = key.indexOf('.'), b = key.lastIndexOf('.');
@@ -65,7 +79,8 @@ function trusted(settings: string): boolean {
     const section = key.slice(0, a), name = key.slice(b + 1), plain = a === b;
     if (WHOLE.has(section)) continue;
     if (section === 'core' && plain && CORE.has(name)) continue;
-    if (section === 'remote' && !plain && REMOTE.has(name)) continue;
+    if (section === 'remote' && REMOTE.has(name)) continue;
+    if (section === 'lfs' && (plain ? LFS_PLAIN : LFS_OF).has(name)) continue;
     if (section === 'diff' && plain && DIFF.has(name)) continue;
     if (section === 'merge' && plain && MERGE.has(name)) continue;
     if (section === 'extensions' && plain && EXTENSIONS.has(name)) continue;
@@ -90,7 +105,7 @@ export class Changes {
 
   /** The repository's settings start nothing; null when they could not be read. Asked before each thing asked of it. */
   private safe(git: Git, root: string): boolean | null {
-    const settings = git([...ONLY_LOOK, 'config', '--local', '--list', '-z'], root);
+    const settings = git([...ONLY_LOOK, 'config', '--list', '-z', '--show-scope'], root);
     return settings === null ? null : trusted(settings);
   }
 
