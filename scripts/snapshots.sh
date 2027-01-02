@@ -105,7 +105,7 @@ printf 'to be removed\n' > "$REPO/old.txt"
 git -C "$REPO" init -q
 git -C "$REPO" add -A
 git -C "$REPO" -c user.name=shots -c user.email=shots@example.com commit -q -m first
-sed -i '' -e '3s/300/500/' -e '9,10d' "$REPO/src/sample.ts"
+sed -i '' -e '2s/300/500/' -e '9,10d' "$REPO/src/sample.ts"
 printf '\nexport const added = 1;\nexport const more = 2;\n' >> "$REPO/src/sample.ts"
 printf 'export const fresh = true;\n' > "$REPO/src/fresh.ts"
 rm "$REPO/old.txt"

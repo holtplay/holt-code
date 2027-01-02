@@ -187,7 +187,7 @@ const hostApp: HostApp = {
       if (!gitThere) return null;
       // It only looks: it takes no lock that a git at work in the same folder would then find taken.
       const env = { HOME: homedir(), PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
-      const r = spawnSync('/usr/bin/git', ['-C', cwd, '-c', 'core.quotepath=false', ...args], { env, maxBuffer: 32 * 1024 * 1024, timeout: 5000 });
+      const r = spawnSync('/usr/bin/git', ['-C', cwd, ...args], { env, maxBuffer: 32 * 1024 * 1024, timeout: 2000 });   // a git that takes longer is not waited for: the window stands still meanwhile
       return r.status === 0 && r.stdout ? r.stdout.toString('utf8') : null;
     } catch {
       return null;

@@ -1108,14 +1108,14 @@ export class App {
     const root = this.tree.root;
     if (!root) return false;
     const c = this.changes;
-    if (!now && Date.now() - c.readAt < Math.max(2000, c.took * 20)) return false;
+    // A folder git does not know is asked about less often.
+    if (!now && Date.now() - c.readAt < Math.max(c.known ? 2000 : 10000, c.took * 20)) return false;
     if (!c.read(this.host.git, root.path)) return false;
     const at = this.changesOn ? this.changeRows[this.treeCursor] : undefined;
     this.changeRows = c.list.map((f) => ({ name: f.rel.slice(f.rel.lastIndexOf('/') + 1), path: f.path, dir: false, depth: 0, open: false, children: null, stamp: '' }));
     if (this.changesOn) {
       this.treeCursor = at ? this.changeRows.findIndex((r) => r.path === at.path) : -1;
       this.hoverRow = -1;
-      if (!c.known) this.showChanges(false);
     }
     this.marksOf = null;   // the lines of the shown file are read again
     return true;
@@ -1125,7 +1125,7 @@ export class App {
   private showChanges(on: boolean): void {
     if (on === this.changesOn) return;
     if (on) {
-      this.readChanges(true);
+      this.readChanges(this.changes.readAt === 0);   // read lately, it is as it is
       if (!this.changes.known) return;
     }
     const scroll = this.treeScroll, cursor = this.treeCursor;
@@ -1160,7 +1160,7 @@ export class App {
    */
   private stepChange(dir: number, whole = false): void {
     const doc = this.doc;
-    if (!doc) return;
+    if (!doc || doc.dirty) return;   // the lines are known of the text on disk, which this is not
     const marks = this.marksNow();
     const last = doc.isText ? doc.lines.length - 1 : 0;
     const here = whole ? (dir > 0 ? -1 : last + 1) : this.markLine >= 0 ? this.markLine : this.typing && this.selB ? this.selB.line : Math.floor(this.top());
@@ -1186,7 +1186,7 @@ export class App {
 
   /** The button in the header of the side that turns the list of changed files on and off; null in a folder git does not know. */
   private changesBox(): Box | null {
-    if (!this.changes.known || !this.tree.root) return null;
+    if ((!this.changes.known && !this.changesOn) || !this.tree.root) return null;   // while the list is shown, so is the way back
     const n = this.changes.list.length;
     const w = this.px(30) + (n > 0 ? this.side.measure(FONT_UI, String(n)) + this.px(6) : 0);
     return { x: this.sideW - this.px(6) - w, y: this.px(5), w, h: this.headH - this.px(10) };
@@ -2325,7 +2325,7 @@ export class App {
     this.hoverHead = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.headBox(), this.mx, this.my);
     this.hoverChanges = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.changesBox(), this.mx, this.my);
     this.hoverFind = this.findChoiceAt(this.mx, this.my);
-    this.host.setCursor(this.overDivider(this.mx) ? 2 : this.hoverHead || this.hoverFind ? 1 : this.inCode(this.mx, this.my) ? 3 : 0);
+    this.host.setCursor(this.overDivider(this.mx) ? 2 : this.hoverHead || this.hoverChanges || this.hoverFind ? 1 : this.inCode(this.mx, this.my) ? 3 : 0);
   }
 
   // ---- going to a file by name, searching the project --------------------------------------------------------------
@@ -3995,7 +3995,7 @@ export class App {
       let cursor = 0;
       if (this.overDivider(x)) cursor = 2;
       else if (this.hoverLink || this.hoverEye || this.hoverFind) cursor = 1;
-      else if (this.hoverButton || this.hoverHead || (!this.tree.root && this.pick >= 0)) cursor = 1;
+      else if (this.hoverButton || this.hoverHead || this.hoverChanges || (!this.tree.root && this.pick >= 0)) cursor = 1;
       else if (this.inCode(x, y) && !this.inRect(this.codeBarV(), x, y, this.px(4)) && !this.inRect(this.codeBarH(), x, y, this.px(4))) {
         // With Command held a name is something to press: it goes to where the name is declared.
         const on = (mods & MOD_CMD) !== 0 && !this.previewing ? this.posAt(x, y, true) : null;
