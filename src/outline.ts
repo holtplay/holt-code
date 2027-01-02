@@ -837,11 +837,44 @@ function targets(lines: string[], lang: Language): Sym[] {
   return out;
 }
 
+/** The keys of the first two levels of a JSON file: those of the object that is the file, and of the objects they hold. */
+function jsonKeys(lines: string[], lang: Language): Sym[] {
+  const code = mask(lines, lang, false);   // remarks are blanked, strings are kept
+  const out: Sym[] = [];
+  const held: boolean[] = [];   // for each bracket open: whether it is an object
+  let top = -1;
+  for (let i = 0; i < code.length; i++) {
+    const s = code[i];
+    if (s.length > 2000) return [];   // written by a program in one line: no place to go to
+    for (let k = 0; k < s.length; k++) {
+      const c = s.charCodeAt(k);
+      if (c === 123 || c === 91) held.push(c === 123);
+      else if (c === 125 || c === 93) held.pop();
+      else if (c === 34) {
+        let e = k + 1;
+        while (e < s.length && s.charCodeAt(e) !== 34) e += s.charCodeAt(e) === 92 ? 2 : 1;
+        if (e >= s.length) break;   // a string does not go on to the next line
+        const depth = held.length;
+        if ((depth === 1 || depth === 2) && held[0] && held[depth - 1] && s.charCodeAt(skipSpace(s, e + 1)) === 58) {
+          const name = s.slice(k + 1, e);
+          if (name.length > 0 && name.length <= 160 && (depth === 1 || top >= 0)) {
+            out.push({ line: i, col: k + 1, name, depth: depth - 1, parent: depth === 1 ? -1 : top });
+            if (depth === 1) top = out.length - 1;
+          }
+        }
+        k = e;
+      }
+    }
+  }
+  return out;
+}
+
 /** The declarations of a file, in the order they stand. */
 export function outline(lines: string[], lang: Language, fileName = ''): Sym[] {
   const lower = fileName.toLowerCase();
   if (lang.mode === 'markdown') return headings(lines);
   if (lang.name === 'YAML') return yamlKeys(lines, lang);
+  if (lang.name === 'JSON') return jsonKeys(lines, lang);
   if (lang.name === 'TOML' || (lang.name === 'Config' && !lower.endsWith('ignore'))) return sections(lines, lang);
   if (lang.name === 'SQL') return created(lines, lang);
   if (lang.name === 'Makefile') return targets(lines, lang);
