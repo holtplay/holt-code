@@ -601,6 +601,8 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
   let sided = false;   // past the function named last, another side of a choice began
   let until = '';   // the word that ends the text given to a command after <<, '' outside one
   const absent = new Map<string, number>();   // for a word, the line up to which no line is that word
+  const go = lang.name === 'Go';
+  let group = -1;   // in Go's `type (` at the margin: the indent of the names it lists, -2 before the first, -1 outside one
   for (let i = 0; i < code.length; i++) {
     const s = code[i];
     if (until) {
@@ -626,6 +628,25 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
     if (from >= s.length) continue;
     const c = s.charCodeAt(from);
     if (sp.brace && (c === 35 || isLabel(s, from))) continue;   // #if, public: and out: stand at the margin wherever they are
+    if (go) {
+      // type (\n\tID int\n\tName string\n): each line at the first indent inside names a type
+      if (group !== -1) {
+        if (indent === 0) group = -1;   // the bracket that ends it, or the file went on without one
+        else {
+          if (group === -2) group = indent;
+          const e = wordEnd(s, from);
+          if (indent === group && isStart(c) && skipSpace(s, e) < s.length && s.charCodeAt(e) !== 40 && s.slice(from, e) !== '_') {
+            out.push({ line: i, col: from, name: s.slice(from, e), depth: 0, parent: -1 });
+          }
+          continue;
+        }
+      }
+      if (indent === 0 && /^type\s*\(\s*$/.test(s)) {
+        open.length = 0;
+        group = -2;
+        continue;
+      }
+    }
     // A line less deep that opens something else ends what held that function: the next of its name is another. A line
     // that opens nothing (the end of a text over several lines, a closing bracket) does not; nor does any line once
     // another side of a choice began, whose head may go over several lines.
