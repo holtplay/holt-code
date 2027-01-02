@@ -51,7 +51,7 @@ const SPECS: Record<string, Spec> = {
   'Go': spec('type', '', 'func'),
   'C / C++': spec('class struct enum union', 'namespace', '', true),
   'Java / Kotlin': spec('class interface enum record object typealias', '', 'fun', true),
-  'Java': spec('class interface enum record object', '', 'fun', true),   // there `typealias` is a name like any other
+  'Java': spec('class interface enum record object', '', 'fun', true),   // and Scala, Groovy, Dart: there `typealias` is a name like any other
   'C#': spec('class interface enum struct record', 'namespace', '', true),
   'Swift': spec('class struct enum protocol actor typealias', 'extension', 'func init deinit subscript'),
   'Ruby': spec('class', 'module', 'def'),
@@ -845,7 +845,7 @@ export function outline(lines: string[], lang: Language, fileName = ''): Sym[] {
   if (lang.name === 'TOML' || (lang.name === 'Config' && !lower.endsWith('ignore'))) return sections(lines, lang);
   if (lang.name === 'SQL') return created(lines, lang);
   if (lang.name === 'Makefile') return targets(lines, lang);
-  const sp = SPECS[lang.name === 'Java / Kotlin' && lower.endsWith('.java') ? 'Java' : lang.name];
+  const sp = SPECS[lang.name === 'Java / Kotlin' && !/\.kts?$/.test(lower) ? 'Java' : lang.name];
   if (!sp) return [];
   return declarations(lines, lang, sp, /\.(h|hh|hpp|hxx)$/.test(lower));
 }
