@@ -837,11 +837,89 @@ function targets(lines: string[], lang: Language): Sym[] {
   return out;
 }
 
+/**
+ * A key of JSON as it reads: \\u00e9 is é, \\" is ". It stays as it is written when it holds any other escape (a line
+ * break), or would read as a character that is not seen or as half of one.
+ */
+function jsonName(raw: string): string {
+  if (raw.indexOf('\\') < 0) return raw;
+  let out = '';
+  for (let k = 0; k < raw.length; k++) {
+    let c = raw.charCodeAt(k);
+    if (c === 92) {
+      const n = raw.charCodeAt(k + 1);
+      if (n === 34 || n === 92 || n === 47) {
+        c = n;
+        k++;
+      } else if (n === 117 && /^[0-9a-fA-F]{4}$/.test(raw.slice(k + 2, k + 6))) {
+        c = parseInt(raw.slice(k + 2, k + 6), 16);
+        k += 5;
+      } else return raw;
+      if (c < 32 || (c >= 0x7f && c <= 0x9f) || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) || c === 0xfeff) return raw;
+    }
+    out += String.fromCharCode(c);
+  }
+  // half of a character that takes two
+  for (let k = 0; k < out.length; k++) {
+    const c = out.charCodeAt(k);
+    if (c >= 0xd800 && c <= 0xdbff) {
+      const n = out.charCodeAt(k + 1);
+      if (!(n >= 0xdc00 && n <= 0xdfff)) return raw;
+      k++;
+    } else if (c >= 0xdc00 && c <= 0xdfff) return raw;
+  }
+  return out;
+}
+
+/** The keys of the first two levels of a JSON file: those of the object that is the file, and of the objects they hold. */
+function jsonKeys(lines: string[], lang: Language): Sym[] {
+  const code = mask(lines, lang, false);   // remarks are blanked, strings are kept
+  const out: Sym[] = [];
+  const held: boolean[] = [];   // for each bracket open: whether it is an object
+  let top = -1;
+  for (let i = 0; i < code.length; i++) {
+    const s = code[i];
+    if (s.length > 2000) return [];   // written by a program in one line: no place to go to
+    for (let k = 0; k < s.length; k++) {
+      const c = s.charCodeAt(k);
+      if (c === 123 || c === 91) held.push(c === 123);
+      else if (c === 125 || c === 93) held.pop();
+      else if (c === 44) {
+        if (held.length === 1) top = -1;   // the next key of the file begins: what follows is not held by the last
+      } else if (c === 34) {
+        let e = k + 1;
+        while (e < s.length && s.charCodeAt(e) !== 34) e += s.charCodeAt(e) === 92 ? 2 : 1;
+        if (e >= s.length) break;   // a string does not go on to the next line
+        const depth = held.length;
+        const q = skipSpace(s, e + 1);
+        let after = q < s.length ? s.charCodeAt(q) : 0;
+        if (q >= s.length) {
+          // the colon may stand at the start of the next line that has anything
+          let n = i + 1;
+          while (n < code.length && n <= i + 3 && code[n].trim().length === 0) n++;
+          if (n < code.length && n <= i + 3) after = code[n].trimStart().charCodeAt(0);
+        }
+        if ((depth === 1 || depth === 2) && held[0] && held[depth - 1] && after === 58) {
+          const name = jsonName(s.slice(k + 1, e));
+          if (depth === 1) top = -1;
+          if (name.length > 0 && name.length <= 160 && (depth === 1 || top >= 0)) {
+            out.push({ line: i, col: k + 1, name, depth: depth - 1, parent: depth === 1 ? -1 : top });
+            if (depth === 1) top = out.length - 1;
+          }
+        }
+        k = e;
+      }
+    }
+  }
+  return out;
+}
+
 /** The declarations of a file, in the order they stand. */
 export function outline(lines: string[], lang: Language, fileName = ''): Sym[] {
   const lower = fileName.toLowerCase();
   if (lang.mode === 'markdown') return headings(lines);
   if (lang.name === 'YAML') return yamlKeys(lines, lang);
+  if (lang.name === 'JSON') return jsonKeys(lines, lang);
   if (lang.name === 'TOML' || (lang.name === 'Config' && !lower.endsWith('ignore'))) return sections(lines, lang);
   if (lang.name === 'SQL') return created(lines, lang);
   if (lang.name === 'Makefile') return targets(lines, lang);
