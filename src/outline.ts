@@ -269,7 +269,8 @@ function startsWord(s: string, w: string): boolean {
 }
 
 /** `name = function`, `name = (…) =>`, `name = class`. */
-function assigned(s: string, at: number, lang: Language, bare: boolean): Found | null {
+function assigned(code: string[], line: number, at: number, lang: Language, bare: boolean): Found | null {
+  const s = code[line];
   if (!isStart(s.charCodeAt(at))) return null;
   const js = lang.name === 'TypeScript';
   const e = js || lang.name === 'Lua' ? pathEnd(s, at) : wordEnd(s, at);
@@ -307,7 +308,10 @@ function assigned(s: string, at: number, lang: Language, bare: boolean): Found |
       if (path) return null;   // `a.b = (` may as well begin a sum: only an arrow on the line says it is a function
       // The list of what it takes runs on; a function inside the bracket is called on the spot instead: (() => {
       const inside = rest.slice(1).trim();
-      return inside.charCodeAt(0) === 40 || inside.startsWith('function') || inside.startsWith('async') ? null : found;
+      if (inside.charCodeAt(0) === 40 || inside.startsWith('function') || inside.startsWith('async')) return null;
+      // `= (module.exports = function () {` is a function all the same
+      if (/=\s*(?:async\s+)?function\b/.test(inside)) return found;
+      return arrowAfter(code, line, s.trimEnd().length - rest.length) ? found : null;
     }
     const k = skipSpace(rest, close);
     const ok = rest.charCodeAt(k) === 58 ? rest.indexOf('=>', k) >= 0 : rest.startsWith('=>', k);
@@ -315,6 +319,26 @@ function assigned(s: string, at: number, lang: Language, bare: boolean): Found |
   }
   if (isStart(rest.charCodeAt(0)) && rest.startsWith('=>', skipSpace(rest, wordEnd(rest, 0)))) return found;
   return null;
+}
+
+/** Whether the bracket opened at `paren` and left open on its line is closed before an arrow: `= (\n a,\n) =>`, not `= (\n a + b\n);`. */
+function arrowAfter(code: string[], line: number, paren: number): boolean {
+  let depth = 0;
+  const last = Math.min(code.length, line + 40);
+  for (let i = line; i < last; i++) {
+    const s = code[i];
+    for (let k = i === line ? paren : 0; k < s.length; k++) {
+      const c = s.charCodeAt(k);
+      if (c === 40) depth++;
+      else if (c === 41 && --depth === 0) {
+        let after = s.slice(k + 1).trim();
+        if (after.length === 0 && i + 1 < code.length) after = code[i + 1].trim();
+        // a `:` there can only begin the type of what the function gives back
+        return after.startsWith('=>') || after.charCodeAt(0) === 58;
+      }
+    }
+  }
+  return true;   // too long to tell: as before
 }
 
 /** Where a declaration that began at an opening bracket comes to: 1 a body, 2 an end without one, 0 neither. */
@@ -493,7 +517,7 @@ function declared(code: string[], line: number, from: number, sp: Spec, lang: La
     }
   }
   if (sp.assigned) {
-    const f = assigned(s, at, lang, words === 0 && !inType);
+    const f = assigned(code, line, at, lang, words === 0 && !inType);
     if (f) return f;
   }
   if (sp.brace) return braced(code, line, start, lang, top, inType, header);
