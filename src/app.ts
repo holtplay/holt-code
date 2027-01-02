@@ -2,7 +2,7 @@
 
 import type { Scene } from '@holtjs/stage';
 import { Document, EDIT_BACK, EDIT_FORWARD, EDIT_TYPED, FileTree, ProjectFiles, fold, isDirectory, isPlainFile, isWordCode, matchScore, nameScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
-import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
+import { ICON_CHANGES, ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
   lineOfY, parse, setPage, yOfLine, type Block, type Faces, type Page, type Pic, type Run,
@@ -13,6 +13,7 @@ import {
   T_COMMENT, T_CONSTANT, T_FUNCTION, T_HEADING, T_KEYWORD, T_NUMBER, T_PROPERTY, T_PUNCT, T_STRING, T_TAG, T_TYPE,
   languageFor, tokenizeLine,
 } from './syntax.ts';
+import { CHANGED, Changes, GONE, NEW, type Git, type Mark } from './changes.ts';
 import { classOf, declared, thisClass, type Named } from './names.ts';
 import { outline, type Sym } from './outline.ts';
 import { partnerOf } from './pair.ts';
@@ -24,6 +25,8 @@ export interface HostApp {
   copy(text: string): void;
   /** The text that was copied last, here or elsewhere; '' when it is no text. */
   paste(): string;
+  /** Run git in a folder: what it printed, or null when it failed or there is none. */
+  git: Git;
   /** Decode an image file, or null when it is not one. */
   readImage(path: string): Picture | null;
   /** 0 arrow, 1 pointing hand, 2 left-right resize, 3 text. */
@@ -83,6 +86,9 @@ export const CMD_UNDO = 33;
 export const CMD_REDO = 34;
 export const CMD_CUT = 35;
 export const CMD_PASTE = 36;
+export const CMD_TOGGLE_CHANGES = 37;
+export const CMD_NEXT_CHANGE = 38;
+export const CMD_PREVIOUS_CHANGE = 39;
 
 // The faces of a Markdown page (markdown.ts F_*), as fonts of the atlas: body, bold, italic, code, three sizes of heading.
 const FONT_MD = 5, FONT_MD_BOLD = 6, FONT_MD_ITALIC = 7, FONT_MD_H1 = 8, FONT_MD_H2 = 9, FONT_MD_H3 = 10;
@@ -97,6 +103,8 @@ interface Theme {
   /** Laid over a surface at a low alpha to light it up; also the colour of text that is set back a little. */
   hover: number;
   selection: number; folder: number; folderIcon: number; match: number; bad: number;
+  /** Lines put in since the last commit, and lines changed. */
+  added: number; changed: number;
   /** How strongly a match of find is marked: the current one, and the others. */
   matchOn: number; matchOff: number;
   /** File icons are coloured for a dark surface; on a light one each is this much of itself. */
@@ -120,6 +128,7 @@ const DARK: Theme = {
   accent: 0x2f81f7, accentHot: 0x388bfd,
   hover: 0xb1bac4,
   selection: 0x264f78, folder: 0xd0d7de, folderIcon: 0x8aa4c0, match: 0xe3b341, bad: 0xf85149,
+  added: 0x3fb950, changed: 0xd29922,
   field: 0x0d1117, panel: 0x1c2128, panelEdge: 0x363d47,
   scrim: 0.3, matchOn: 0.6, matchOff: 0.22, iconTone: 1,
   tokens: tokenColors(0xc9d1d9, {
@@ -135,6 +144,7 @@ const LIGHT: Theme = {
   accent: 0x0969da, accentHot: 0x0550ae,
   hover: 0x2f363d,
   selection: 0xb6d7ff, folder: 0x32383f, folderIcon: 0x5a84b4, match: 0xf2b200, bad: 0xcf222e,
+  added: 0x1a7f37, changed: 0x9a6700,
   field: 0xffffff, panel: 0xffffff, panelEdge: 0xc8d1da,
   scrim: 0.14, matchOn: 0.8, matchOff: 0.36, iconTone: 0.74,
   tokens: tokenColors(0x24292f, {
@@ -274,6 +284,18 @@ export class App {
   private readonly map = new WrapMap();
 
   private readonly tree = new FileTree();
+  /** What differs from the last commit. The side shows its files in place of the tree while `changesOn`. */
+  private changes = new Changes();
+  private changesOn = false;
+  private changeRows: TreeNode[] = [];
+  /** Where the list that is not shown (the tree, or the changed files) was left. */
+  private sideScrollOther = 0;
+  private sideCursorOther = -1;
+  private hoverChanges = false;
+  /** The changed lines of the shown file, and the file and its stamp they were read for. */
+  private marks: Mark[] = [];
+  private marksOf: Document | null = null;
+  private marksStamp = '';
   private doc: Document | null = null;
   private tabs: Tab[] = [];
   private tabAt = -1;
@@ -568,6 +590,7 @@ export class App {
     if (isDirectory(clean)) {
       this.host.leaving();
       this.tree.open(clean);
+      this.dropChanges();
       this.history = [];
       this.historyAt = -1;
       this.index = null;
@@ -594,6 +617,7 @@ export class App {
     if (!this.tree.root || !clean.startsWith(this.tree.root.path + '/')) {
       this.host.leaving();
       this.tree.open(folder);
+      this.dropChanges();
       this.dropTabs();
       this.treeScroll = 0;
       this.history = [];
@@ -604,11 +628,7 @@ export class App {
       joins = this.restore(this.host.session(folder));   // the file then joins the tabs the folder had
     }
     this.openFile(clean, 0, true, joins);
-    const row = this.tree.reveal(clean);
-    if (row >= 0) {
-      this.treeCursor = row;
-      this.revealTreeRow(row);
-    }
+    this.showInTree(clean);
   }
 
   /**
@@ -727,7 +747,7 @@ export class App {
       if (this.tabs.length > 1) items.push({ label: '关闭其他', id: M_CLOSE_OTHERS });
       items.push({ label: '', id: 0 }, ...about);
     } else if (row >= 0) {
-      path = this.tree.rows[row].path;
+      path = this.rows[row].path;
       items = about;
     } else if (this.doc && x >= this.codeX && y >= this.tabH) {
       path = this.doc.path;
@@ -1052,12 +1072,124 @@ export class App {
     return true;
   }
 
+  /** Bring the row of a file into view in the side, and put the cursor on it. */
   private showInTree(path: string): void {
-    const row = this.tree.reveal(path);
+    const inTree = this.tree.reveal(path);
+    if (this.changesOn) this.sideCursorOther = inTree;
+    const row = this.changesOn ? this.changeRows.findIndex((r) => r.path === path) : inTree;
     if (row >= 0) {
       this.treeCursor = row;
       this.revealTreeRow(row);
     }
+  }
+
+  // ---- what differs from the last commit ------------------------------------------------------------------------
+
+  /** The rows of the side: the tree's, or the changed files. */
+  private get rows(): TreeNode[] {
+    return this.changesOn ? this.changeRows : this.tree.rows;
+  }
+
+  private dropChanges(): void {
+    this.changes = new Changes();
+    this.changeRows = [];
+    this.changesOn = false;
+    this.sideScrollOther = 0;
+    this.sideCursorOther = -1;
+    this.marks = [];
+    this.marksOf = null;
+  }
+
+  /**
+   * Read again what differs from the last commit, when it is time to (or, with `now`, at once): every two seconds,
+   * and less often when reading takes long. True when it is not what it was.
+   */
+  private readChanges(now = false): boolean {
+    const root = this.tree.root;
+    if (!root) return false;
+    const c = this.changes;
+    if (!now && Date.now() - c.readAt < Math.max(2000, c.took * 20)) return false;
+    if (!c.read(this.host.git, root.path)) return false;
+    const at = this.changesOn ? this.changeRows[this.treeCursor] : undefined;
+    this.changeRows = c.list.map((f) => ({ name: f.rel.slice(f.rel.lastIndexOf('/') + 1), path: f.path, dir: false, depth: 0, open: false, children: null, stamp: '' }));
+    if (this.changesOn) {
+      this.treeCursor = at ? this.changeRows.findIndex((r) => r.path === at.path) : -1;
+      this.hoverRow = -1;
+      if (!c.known) this.showChanges(false);
+    }
+    this.marksOf = null;   // the lines of the shown file are read again
+    return true;
+  }
+
+  /** The side shows the changed files (true) or the tree. */
+  private showChanges(on: boolean): void {
+    if (on === this.changesOn) return;
+    if (on) {
+      this.readChanges(true);
+      if (!this.changes.known) return;
+    }
+    const scroll = this.treeScroll, cursor = this.treeCursor;
+    this.treeScroll = this.sideScrollOther;
+    this.treeCursor = this.sideCursorOther;
+    this.sideScrollOther = scroll;
+    this.sideCursorOther = cursor;
+    this.changesOn = on;
+    this.hoverRow = -1;
+    const doc = this.doc;
+    const row = doc ? this.rows.findIndex((r) => r.path === doc.path) : -1;
+    if (row >= 0) this.treeCursor = row;
+    this.layout();
+    if (row >= 0) this.revealTreeRow(row);
+  }
+
+  /** The changed lines of the shown file, read when the file or what is known of the changes is another. */
+  private marksNow(): Mark[] {
+    const doc = this.doc, root = this.tree.root;
+    if (!doc || !root || !doc.isText) return [];
+    if (this.marksOf !== doc || this.marksStamp !== doc.stamp) {
+      this.marks = this.changes.marks(this.host.git, root.path, doc.path, doc.lines.length);
+      this.marksOf = doc;
+      this.marksStamp = doc.stamp;
+    }
+    return this.marks;
+  }
+
+  /**
+   * Go to the next (1) or previous (-1) place where the shown file differs from the last commit; past the last
+   * one, to the first of the next changed file. `whole` starts from the end of the file instead of from where it is shown.
+   */
+  private stepChange(dir: number, whole = false): void {
+    const doc = this.doc;
+    if (!doc) return;
+    const marks = this.marksNow();
+    const last = doc.isText ? doc.lines.length - 1 : 0;
+    const here = whole ? (dir > 0 ? -1 : last + 1) : this.markLine >= 0 ? this.markLine : this.typing && this.selB ? this.selB.line : Math.floor(this.top());
+    let to = -1;
+    for (let k = dir > 0 ? 0 : marks.length - 1; k >= 0 && k < marks.length; k += dir) {
+      const line = Math.min(marks[k].from, last);
+      if (dir > 0 ? line > here : line < here) { to = line; break; }
+    }
+    if (to >= 0) {
+      this.showLine(to + 1);
+      this.arrive(to);
+      return;
+    }
+    if (whole) return;
+    const files = this.changes.list.filter((f) => f.status !== GONE);
+    const next = files[files.findIndex((f) => f.path === doc.path) + dir];
+    if (!next || (dir < 0 && !files.some((f) => f.path === doc.path))) return;
+    this.openFile(next.path);
+    this.showInTree(next.path);
+    if (this.focus === 'tree') this.focus = 'code';
+    this.stepChange(dir, true);
+  }
+
+  /** The button in the header of the side that turns the list of changed files on and off; null in a folder git does not know. */
+  private changesBox(): Box | null {
+    if (!this.changes.known || !this.tree.root) return null;
+    const n = this.changes.list.length;
+    const w = this.px(30) + (n > 0 ? this.side.measure(FONT_UI, String(n)) + this.px(6) : 0);
+    return { x: this.sideW - this.px(6) - w, y: this.px(5), w, h: this.headH - this.px(10) };
   }
 
   /** Back (-1) or forward (1) through the files that were shown, to where each was left. */
@@ -1086,12 +1218,17 @@ export class App {
    * The host calls this about once a second; true means there is something new to draw.
    */
   poll(): boolean {
-    const at = this.tree.rows[this.treeCursor];
-    const listed = this.tree.refresh();
+    const at = this.tree.rows[this.changesOn ? this.sideCursorOther : this.treeCursor];
+    let listed = this.tree.refresh();
     if (listed) {
-      this.treeCursor = at ? this.tree.rows.findIndex((r) => r.path === at.path) : -1;
-      this.hoverRow = -1;
+      const row = at ? this.tree.rows.findIndex((r) => r.path === at.path) : -1;
+      if (this.changesOn) this.sideCursorOther = row;
+      else {
+        this.treeCursor = row;
+        this.hoverRow = -1;
+      }
     }
+    if (this.readChanges()) listed = true;
     const doc = this.doc;
     if (!doc) return listed;
     const stamp = stampOf(doc.path);
@@ -1566,7 +1703,7 @@ export class App {
     if (stamp !== '' && stamp !== doc.stamp) {
       doc.behind = true;
       this.askAbout(this.tabAt, true);
-    } else doc.save();
+    } else if (doc.save()) this.readChanges(true);
   }
 
   /**
@@ -1912,6 +2049,7 @@ export class App {
       const target = this.projectPath(link);
       if (!target) return;
       if (isDirectory(target)) {
+        this.showChanges(false);   // a folder is a row of the tree
         const row = this.tree.reveal(target);
         if (row >= 0) { this.treeCursor = row; this.revealTreeRow(row); }
         return;
@@ -1937,7 +2075,7 @@ export class App {
   }
 
   private treeViewH(): number { return this.h - this.headH; }
-  private treeContentH(): number { return this.tree.rows.length * this.rowH + this.px(12); }
+  private treeContentH(): number { return this.rows.length * this.rowH + this.px(12); }
   private codeViewW(): number { return this.w - this.codeX - this.gutterW; }
   private codeViewH(): number { return this.h - this.codeTop; }
   private codeContentH(): number {
@@ -2092,7 +2230,8 @@ export class App {
 
   /** The header of the tree: the project's name. Pressing it lists the other projects. */
   private headBox(): Box {
-    return { x: this.px(6), y: this.px(5), w: this.sideW - this.px(12), h: this.headH - this.px(10) };
+    const c = this.changesBox();
+    return { x: this.px(6), y: this.px(5), w: this.sideW - this.px(12) - (c ? c.w + this.px(4) : 0), h: this.headH - this.px(10) };
   }
 
   /** The panel under the header: the other projects, then a row that opens the folder picker. */
@@ -2184,6 +2323,7 @@ export class App {
     this.hoverRow = this.rowAt(this.mx, this.my);
     this.hoverTabAt(this.mx, this.my);
     this.hoverHead = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.headBox(), this.mx, this.my);
+    this.hoverChanges = this.sideVisible && !this.overDivider(this.mx) && this.inRect(this.changesBox(), this.mx, this.my);
     this.hoverFind = this.findChoiceAt(this.mx, this.my);
     this.host.setCursor(this.overDivider(this.mx) ? 2 : this.hoverHead || this.hoverFind ? 1 : this.inCode(this.mx, this.my) ? 3 : 0);
   }
@@ -2975,7 +3115,8 @@ export class App {
     const W = this.sideW;
     L.rect(0, 0, W, this.h, C.side);
 
-    const rows = this.tree.rows;
+    const rows = this.rows;
+    const listing = this.changesOn;
     const top = this.headH;
     const first = Math.max(0, Math.floor(this.treeScroll / this.rowH));
     const last = Math.min(rows.length, Math.ceil((this.treeScroll + this.treeViewH()) / this.rowH));
@@ -2991,13 +3132,35 @@ export class App {
       if (i === this.treeCursor && this.focus === 'tree' && !selected) {
         L.rect(this.px(6), y + 1, W - this.px(12), this.rowH - 2, C.hover, 0.12, this.px(6));
       }
-      const x = padX + n.depth * indent;
+      const x = padX + n.depth * indent - (listing ? this.px(13) : 0);   // a list has no marks for folders to make room for
       const ty = this.uiTop(y, this.rowH, FONT_UI);
       if (n.dir) L.text(FONT_UI, n.open ? '▾' : '▸', x, ty, C.faint);
       const look = iconFor(n.name, n.dir, n.open);
       L.icon(look.icon, x + this.px(15), y + Math.round((this.rowH - this.atlas.iconSize) / 2), n.dir ? C.folderIcon : tone(look.color));
-      const color = selected ? C.bright : n.dir ? C.folder : n.name.startsWith('.') ? C.dim : C.text;
-      L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, W - this.px(10), true);
+      const c = listing ? this.changes.byPath.get(n.path) : undefined;
+      if (!c) {
+        const color = selected ? C.bright : n.dir ? C.folder : n.name.startsWith('.') ? C.dim : C.text;
+        L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, W - this.px(10), true);
+        continue;
+      }
+      // A changed file: its name, the folder it is in, and at the right how many lines came and went.
+      let right = W - this.px(16);
+      if (c.removed > 0) {
+        const s = '−' + c.removed;
+        right -= L.measure(FONT_UI, s);
+        L.text(FONT_UI, s, right, ty, C.bad);
+        right -= this.px(8);
+      }
+      if (c.added > 0) {
+        const s = '+' + c.added;
+        right -= L.measure(FONT_UI, s);
+        L.text(FONT_UI, s, right, ty, C.added);
+        right -= this.px(8);
+      }
+      const color = c.status === NEW ? C.added : c.status === GONE ? C.bad : selected ? C.bright : C.text;
+      const end = L.text(FONT_UI, n.name, x + this.px(38), ty, color, 1, right, true);
+      const cut = c.rel.lastIndexOf('/');
+      if (cut > 0 && end + this.px(40) < right) L.text(FONT_UI, c.rel.slice(0, cut), end + this.px(8), ty, C.faint, 1, right, true);
     }
 
     // Header over the rows.
@@ -3005,8 +3168,19 @@ export class App {
     const hb = this.headBox();
     const lit = this.hoverHead || this.switcher;
     if (lit) L.rect(hb.x, hb.y, hb.w, hb.h, C.hover, this.switcher ? 0.14 : 0.08, this.px(6));
-    L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), lit ? C.text : C.sideHeader, 1, W - padX - this.px(24), true);
-    L.icon(ICON_CHEVRON, Math.min(L.ended + this.px(2), W - padX - this.px(16)), Math.round((this.headH - this.atlas.iconSize) / 2), lit ? C.text : C.faint);
+    const cb = this.changesBox();
+    const headEnd = hb.x + hb.w - this.px(6);
+    L.text(FONT_UI_BOLD, root.name.toUpperCase(), padX, this.uiTop(0, this.headH, FONT_UI_BOLD), lit ? C.text : C.sideHeader, 1, headEnd - this.px(18), true);
+    L.icon(ICON_CHEVRON, Math.min(L.ended + this.px(2), headEnd - this.px(16)), Math.round((this.headH - this.atlas.iconSize) / 2), lit ? C.text : C.faint);
+    if (cb) {
+      // The changed files: how many there are, and the mark that turns their list on and off.
+      const on = this.changesOn, hot = this.hoverChanges;
+      if (on || hot) L.rect(cb.x, cb.y, cb.w, cb.h, on ? C.accent : C.hover, on ? 0.22 : 0.08, this.px(6));
+      const n = this.changes.list.length;
+      const ink = on ? C.bright : hot ? C.text : n > 0 ? C.sideHeader : C.faint;
+      if (n > 0) L.text(FONT_UI, String(n), cb.x + this.px(7), this.uiTop(0, this.headH, FONT_UI), ink);
+      L.icon(ICON_CHANGES, cb.x + cb.w - this.px(7) - this.atlas.iconSize, Math.round((this.headH - this.atlas.iconSize) / 2), ink);
+    }
     L.rect(0, this.headH - 1, W, 1, C.line, this.treeScroll > 0 ? 1 : 0);
 
     const bar = this.treeBar();
@@ -3426,6 +3600,11 @@ export class App {
       // The caret, while the text takes what is typed; where it is drawn is where the input method shows its choices.
       const caret = this.editing() ? this.selB : null;
       const composing = this.composeAt && this.composeDoc === doc ? this.composeAt : null;
+      // The lines that differ from the last commit, while the text is the one on disk.
+      const marks = doc.dirty ? [] : this.marksNow();
+      let mk = 0;
+      while (mk < marks.length && marks[mk].to < first) mk++;
+      const markX = textLeft - this.px(9), markW = Math.max(2, this.px(3));
       if (caret) {
         this.caret = null;
         this.caretIn = 'code';
@@ -3510,6 +3689,16 @@ export class App {
             L.rect(cx - (cw >> 1), y0 + r * lineH + inset, cw, lineH - inset * 2, C.bright);
             this.caret = { x: cx, y: y0 + r * lineH, w: cw, h: lineH };
           }
+        }
+
+        while (mk < marks.length && marks[mk].to < i) mk++;
+        for (let k = mk; k < marks.length && marks[k].from <= i + 1; k++) {
+          const m = marks[k];
+          if (m.kind === GONE) {
+            // Lines were taken out above this line (or, for the last line, below it).
+            const below = m.from === i + 1 && i === doc.lines.length - 1;
+            if ((m.from === i && r0 === 0) || (below && r1 === count)) G.rect(markX - this.px(3), y0 + (below ? count * lineH : 0) - this.px(1), markW + this.px(6), Math.max(2, this.px(2)), C.bad);
+          } else if (m.from <= i) G.rect(markX, y0 + r0 * lineH, markW, (r1 - r0) * lineH, m.kind === NEW ? C.added : C.changed);
         }
 
         // Line number, right aligned, beside the line's first row.
@@ -3627,7 +3816,7 @@ export class App {
   private rowAt(x: number, y: number): number {
     if (!this.tree.root || !this.sideVisible || x < 0 || x >= this.sideW || y < this.headH) return -1;
     const i = Math.floor((y - this.headH + this.treeScroll) / this.rowH);
-    return i >= 0 && i < this.tree.rows.length ? i : -1;
+    return i >= 0 && i < this.rows.length ? i : -1;
   }
 
   private inCode(x: number, y: number): boolean {
@@ -3660,6 +3849,7 @@ export class App {
       this.hoverRow = -1;
       this.hoverButton = false;
       this.hoverHead = false;
+      this.hoverChanges = false;
       this.hoverTab = -1;
       this.hoverEye = false;
       this.hoverFind = 0;
@@ -3796,6 +3986,7 @@ export class App {
       this.hoverButton = !this.tree.root && this.inRect(this.welcome().button, x, y);
       if (!this.tree.root) this.pick = this.welcomeRowAt(x, y);
       this.hoverHead = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.headBox(), x, y);
+      this.hoverChanges = !!this.tree.root && this.sideVisible && !this.overDivider(x) && this.inRect(this.changesBox(), x, y);
       this.hoverEye = this.inRect(this.eyeBox(), x, y);
       this.hoverFind = this.findChoiceAt(x, y);
       const run = this.overDivider(x) ? null : this.runAt(x, y);
@@ -3844,6 +4035,7 @@ export class App {
       return;
     }
     if (this.overDivider(x)) { this.drag = 'divider'; return; }
+    if (this.sideVisible && this.inRect(this.changesBox(), x, y)) { this.showChanges(!this.changesOn); return; }
     if (this.sideVisible && this.inRect(this.headBox(), x, y)) { this.openSwitcher(); return; }
     if (this.findOpen && this.doc && this.doc.isText && this.inRect(this.findField(), x, y)) {
       if (this.inRect(this.findChoice(1), x, y)) this.command(CMD_FIND_CASE);
@@ -3952,10 +4144,16 @@ export class App {
 
   /** Take a row of the tree: a folder opens or closes, a file is shown. `keep` gives the file a tab that stays. */
   private activateRow(row: number, keep = false): void {
-    const n: TreeNode | undefined = this.tree.rows[row];
+    const n: TreeNode | undefined = this.rows[row];
     if (!n) return;
     if (n.dir) this.tree.toggle(n);
-    else this.openFile(n.path, 0, keep);
+    else if (this.changesOn) {
+      // A changed file is shown at its first change; one that is gone has nothing to show.
+      const c = this.changes.byPath.get(n.path);
+      if (!c || c.status === GONE) return;
+      this.openFile(n.path, 0, keep);
+      this.stepChange(1, true);
+    } else this.openFile(n.path, 0, keep);
   }
 
   private lineKey(name: string): void {
@@ -4085,7 +4283,7 @@ export class App {
       return;
     }
     if (this.focus === 'tree' && this.tree.root && this.sideVisible) {
-      const rows = this.tree.rows;
+      const rows = this.rows;
       const cur = this.treeCursor;
       const node = rows[cur];
       let next = cur;
@@ -4106,8 +4304,9 @@ export class App {
       }
       if (next !== cur && next >= 0) {
         this.treeCursor = next;
-        const n = this.tree.rows[next];
-        if (n && !n.dir) this.openFile(n.path, 1);
+        const n = this.rows[next];
+        const c = this.changesOn && n ? this.changes.byPath.get(n.path) : undefined;
+        if (n && !n.dir && !(c && c.status === GONE)) this.openFile(n.path, 1);
         this.revealTreeRow(next);
       }
       return;
@@ -4187,6 +4386,19 @@ export class App {
     if (this.switcher || this.palette) return;
     if (id === CMD_NEXT_TAB || id === CMD_PREVIOUS_TAB) {
       this.stepTab(id === CMD_NEXT_TAB ? 1 : -1);
+      return;
+    }
+    if (id === CMD_TOGGLE_CHANGES && this.tree.root) {
+      this.showChanges(!this.changesOn);
+      if (this.changesOn) {
+        this.sideVisible = true;
+        this.focus = 'tree';
+      }
+      return;
+    }
+    if (id === CMD_NEXT_CHANGE || id === CMD_PREVIOUS_CHANGE) {
+      if (this.changes.readAt === 0) this.readChanges(true);
+      this.stepChange(id === CMD_NEXT_CHANGE ? 1 : -1);
       return;
     }
     if (id === CMD_UNDO || id === CMD_REDO || id === CMD_CUT || id === CMD_PASTE) {
