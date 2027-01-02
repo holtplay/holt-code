@@ -283,7 +283,7 @@ export class App {
   private hoverTab = -1;
   private hoverClose = false;
   /** The menu opened with the secondary button: where it is, what it offers, and the file or tab it is about. */
-  private menu: null | { x: number; y: number; items: MenuItem[]; path: string; tab: number } = null;
+  private menu: null | { x: number; y: number; items: MenuItem[]; path: string; tab: number; closing?: boolean } = null;
   private menuPick = -1;
   /** A line picked out by going to it; -1 for none. */
   private markLine = -1;
@@ -831,11 +831,18 @@ export class App {
     else if (it.id === M_WRITE_OVER || it.id === M_READ_AGAIN) {
       const t = this.tabs[m.tab];
       if (!t || t.doc.path !== m.path || m.tab !== this.tabAt) return;
-      if (it.id === M_WRITE_OVER) t.doc.save();
-      else {
-        t.doc.forget();
-        this.poll();
+      if (it.id === M_WRITE_OVER) {
+        if (t.doc.save() && m.closing) this.closeTab(m.tab, true);   // it was asked about on the way to closing
+      } else {
+        // Only a file that is there, and is another than the one read, is read in place of the changes.
+        const stamp = stampOf(t.doc.path);
+        if (stamp !== '' && stamp !== t.doc.stamp) {
+          t.doc.forget();
+          this.poll();
+        } else t.doc.behind = false;
       }
+      this.layout();
+      this.hoverTabAt(this.mx, this.my);
     } else if (it.id === M_SAVE_CLOSE || it.id === M_DROP_CLOSE) {
       const t = this.tabs[m.tab];
       if (!t || t.doc.path !== m.path) return;
@@ -843,7 +850,7 @@ export class App {
         const stamp = stampOf(t.doc.path);
         if (stamp !== '' && stamp !== t.doc.stamp) {   // written by something else meanwhile: that is asked about first
           t.doc.behind = true;
-          this.askAbout(m.tab, true);
+          this.askAbout(m.tab, true, true);
           return;
         }
         if (!t.doc.save()) return;
@@ -1088,7 +1095,11 @@ export class App {
     const doc = this.doc;
     if (!doc) return listed;
     const stamp = stampOf(doc.path);
-    if (stamp === '' || stamp === doc.stamp) return listed;   // a file that is gone stays as it was read
+    if (stamp === '' || stamp === doc.stamp) {   // a file that is gone stays as it was read
+      if (!doc.behind) return listed;
+      doc.behind = false;   // the file is again the one that was read
+      return true;
+    }
     if (doc.dirty) {
       // One with changes of its own stays as it is here; its tab shows that the file is another now.
       const was = doc.behind;
@@ -1097,6 +1108,7 @@ export class App {
     }
     this.dropCompose();
     this.typing = false;
+    this.wide = 0;
     const x = this.scrollX, y = this.scrollY;
     const was = this.matches[this.matchIndex];
     this.doc = this.read(doc.path);
@@ -1317,7 +1329,7 @@ export class App {
     doc.put(at, { line: at.line, col: at.col + this.composeLen }, '');
     const cut = back && this.composeCut;
     if (back) this.composeCut = false;
-    const was = cut ? doc.undo() : null;
+    const was = cut ? doc.undo(true) : null;
     if (doc !== this.doc) return;
     this.selA = was ? was[0] : { line: at.line, col: at.col };
     this.selB = was ? was[1] : this.selA;
@@ -1360,6 +1372,18 @@ export class App {
     const at = this.selB!;
     if (sel) this.edit(sel[0], sel[1], text, kind);
     else this.edit(at, at, text, kind);
+  }
+
+  /** A place of the text was gone to: while the text takes what is typed, the caret is there from then on. */
+  private arrive(line: number, col = 0): void {
+    const doc = this.doc;
+    if (!this.typing || !doc || !doc.isText || this.previewing || line < 0) return;
+    this.dropCompose();
+    const at = Math.min(line, doc.lines.length - 1);
+    this.selA = this.selB = { line: at, col: Math.min(col, doc.lines[at].length) };
+    this.goal = -1;
+    doc.rest();
+    this.dropPair();
   }
 
   /** Bring the caret into view. */
@@ -1452,9 +1476,6 @@ export class App {
   private editKey(name: string, mods: number): boolean {
     this.dropCompose();
     const doc = this.doc!;
-    // A line that was gone to is where the caret is from then on.
-    if (this.markLine >= 0 && this.markLine < doc.lines.length && this.selB!.line !== this.markLine) this.selA = this.selB = { line: this.markLine, col: 0 };
-    this.markLine = -1;
     const at = this.selB!;
     const shift = (mods & MOD_SHIFT) !== 0, alt = (mods & MOD_ALT) !== 0, cmd = (mods & MOD_CMD) !== 0;
     const sel = this.selection();
@@ -1531,7 +1552,7 @@ export class App {
       this.edit(sel[0], sel[1], '');
     } else if (id === CMD_PASTE) {
       // Text, and no more: what cannot stand in a line is left out.
-      const clip = this.host.paste().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '');
+      const clip = this.host.paste().replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, '');
       if (clip.length > 0) this.type(clip, 0);
     }
   }
@@ -1563,7 +1584,7 @@ export class App {
    * Show a tab whose changes are not saved, and under it the choice: save them, or let them go. With `over`, the
    * file was written by something else meanwhile: write over that, or read it.
    */
-  private askAbout(at: number, over = false): void {
+  private askAbout(at: number, over = false, closing = false): void {
     this.dropCompose();
     this.closePalette();
     this.closeSwitcher();
@@ -1573,7 +1594,7 @@ export class App {
     const t = this.tabs[at];
     if (!b || !t) return;
     const items = over ? [{ label: '覆盖磁盘上的', id: M_WRITE_OVER }, { label: '改用磁盘上的', id: M_READ_AGAIN }] : [{ label: '保存', id: M_SAVE_CLOSE }, { label: '不保存', id: M_DROP_CLOSE }];
-    this.menu = { x: Math.max(b.x, this.codeX), y: this.tabH, items, path: t.doc.path, tab: at };
+    this.menu = { x: Math.max(b.x, this.codeX), y: this.tabH, items, path: t.doc.path, tab: at, closing };
     this.menuPick = over ? -1 : 0;
     this.host.setCursor(0);
   }
@@ -2690,7 +2711,10 @@ export class App {
       if (this.tabs[this.tabAt]) this.tabs[this.tabAt].kept = true;
       now.soft = false;
     } else this.openPath(path);
-    if (this.doc && this.doc.isText) this.showLine(line + 1);
+    if (this.doc && this.doc.isText) {
+      this.showLine(line + 1);
+      this.arrive(line);
+    }
     if (same && Math.abs(this.top() - top) >= 1) {
       // Another place of the file shown: the place left is one to come back to.
       now.top = top;
@@ -2894,6 +2918,7 @@ export class App {
       this.closePalette(true);
       this.showLine(hit.line + 1);
       this.focus = 'code';
+      this.arrive(hit.line);
       return;
     }
     if (this.palette === 'names') {
@@ -2907,13 +2932,18 @@ export class App {
         this.closePalette();
         this.showLine(line);
         this.focus = 'code';
+        this.arrive(line - 1);
       }
       return;
     }
     this.closePalette();
     this.openPath(root.path + '/' + hit.path);
-    if (line > 0) this.showLine(line);
+    if (line > 0) {
+      this.showLine(line);
+      this.arrive(line - 1);
+    }
     if (!search || !this.doc || !this.doc.isText) return;
+    this.arrive(hit.line, hit.col);
     this.findQuery = q;
     this.findOpen = true;
     this.focus = 'code';
@@ -3933,6 +3963,7 @@ export class App {
     else if (name === 'Enter') {
       this.closePalette(true);
       this.focus = 'code';
+      this.arrive(this.markLine);
     } else {
       const digit = name.length === 1 && name >= '0' && name <= '9';
       if (name !== 'Backspace' && !(digit && this.query.length < 9)) return;
@@ -4096,7 +4127,7 @@ export class App {
     else if (name === 'Escape') {
       if (this.markLine >= 0) this.markLine = -1;
       else if (this.findOpen && this.doc.isText) this.closeFind();
-      else { this.dropCompose(); this.selA = this.selB = null; this.typing = false; this.dropPageSelection(); }
+      else { this.dropCompose(); this.selA = this.selB = null; this.typing = false; this.wide = 0; this.dropPageSelection(); }
     }
     this.clampScroll();
   }
@@ -4104,6 +4135,7 @@ export class App {
   command(id: number): void {
     this.dropTab();
     this.closeMenu();
+    this.dropCompose();
     if (id === CMD_SAVE) {
       this.save();
       return;
@@ -4175,6 +4207,7 @@ export class App {
       if (id === CMD_ZOOM_IN) this.zoom = Math.min(3, this.zoom * 1.1);
       else if (id === CMD_ZOOM_OUT) this.zoom = Math.max(0.6, this.zoom / 1.1);
       else this.zoom = 1;
+      this.wide = 0;
       this.applyFonts();
       this.layout();   // keeps the line at the top where it is
       this.scaleTabs(this.lineH / before, true);

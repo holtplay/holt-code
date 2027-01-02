@@ -372,13 +372,16 @@ export class Document {
     this.run = false;
   }
 
-  /** Take the last change back. Returns what was selected before it, or null when there is none to take back. */
-  undo(): [Place, Place] | null {
+  /**
+   * Take the last change back. Returns what was selected before it, or null when there is none to take back.
+   * With `gone` the change is not one to make again: it is as if it had not been made.
+   */
+  undo(gone = false): [Place, Place] | null {
     const c = this.done.pop();
     if (!c) return null;
     this.put(c.at, endOf(c.at, c.came), c.gone);
     this.version = c.from;
-    this.undone.push(c);
+    if (!gone) this.undone.push(c);
     this.run = false;
     return [c.selA, c.selB];
   }
