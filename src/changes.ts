@@ -64,14 +64,9 @@ const LFS = new Set([
 const LFS_PLAIN = new Set(['repositoryformatversion', 'url', 'pushurl', 'fetchinclude', 'fetchexclude', 'locksverify']);
 const LFS_OF = new Set(['access', 'locksverify']);
 
-/** `settings` is what `config --list -z --show-scope` gives: where a setting is from, then its name and value. */
 function trusted(settings: string): boolean {
-  const parts = settings.split('\0');
-  for (let i = 0; i + 1 < parts.length; i += 2) {
-    // The person's own settings, and the machine's, are theirs to make; what is passed here is known.
-    const from = parts[i], rec = parts[i + 1];
-    if (from === 'global' || from === 'system' || from === 'command') continue;
-    if (from !== 'local' && from !== 'worktree') return false;
+  for (const rec of settings.split('\0')) {
+    if (rec.length === 0) continue;
     const cut = rec.indexOf('\n');
     const key = (cut < 0 ? rec : rec.slice(0, cut)).toLowerCase(), value = cut < 0 ? '' : rec.slice(cut + 1);
     const a = key.indexOf('.'), b = key.lastIndexOf('.');
@@ -105,8 +100,13 @@ export class Changes {
 
   /** The repository's settings start nothing; null when they could not be read. Asked before each thing asked of it. */
   private safe(git: Git, root: string): boolean | null {
-    const settings = git([...ONLY_LOOK, 'config', '--list', '-z', '--show-scope'], root);
-    return settings === null ? null : trusted(settings);
+    // The repository's own, and where it keeps settings for one of several folders, those too. The person's own
+    // settings, and the machine's, are theirs to make.
+    const settings = git([...ONLY_LOOK, 'config', '--local', '--list', '-z'], root);
+    if (settings === null || !trusted(settings)) return settings === null ? null : false;
+    if (!/(^|\0)extensions\.worktreeconfig(\n|\0|$)/i.test(settings)) return true;   // also where it has no value, which is yes
+    const more = git([...ONLY_LOOK, 'config', '--worktree', '--list', '-z'], root);
+    return more === null ? null : trusted(more);
   }
 
   /** Read the list again. True when it is not what it was. */
