@@ -1,5 +1,8 @@
 // What differs from the last commit: which files, and in one file which lines. Asked of git, a command at a time.
 
+// A name with a part that is empty, `.` or `..`, among names that end in \0 or alone: it leads somewhere else.
+const OUT = /(^|\0|\/)(\.\.?)?\/|(^|\0|\/)\.\.?(\0|$)|\/(\0|$)|(^|\0)\0/;
+
 /** Run git in a folder and give what it printed, or null when it failed or there is no git. */
 export type Git = (args: string[], cwd: string) => string | null;
 
@@ -106,8 +109,21 @@ export class Changes {
     const settings = git([...ONLY_LOOK, 'config', '--local', '--list', '-z'], root);
     if (settings === null || !trusted(settings)) return settings === null ? null : false;
     if (!/(^|\0)extensions\.worktreeconfig(\n|\0|$)/i.test(settings)) return true;   // also where it has no value, which is yes
-    const more = git([...ONLY_LOOK, 'config', '--worktree', '--list', '-z'], root);
-    return more === null ? null : trusted(more);
+    // Asked for by themselves they are an error where there are none; so all settings are asked for, each with
+    // where it is from, and those from there are picked out.
+    const all = git([...ONLY_LOOK, 'config', '--list', '-z', '--show-scope'], root);
+    if (all === null) return null;
+    const parts = all.split('\0');
+    let more = '';
+    for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i] === 'worktree') more += parts[i + 1] + '\0';
+    return trusted(more);
+  }
+
+  /** No file in git's own list has a name that leads out of the repository (git would read the file there, and
+   *  git-lfs keep a copy of it here). The list is read as it is: no file is opened for it. */
+  private inside(git: Git, root: string, up: string): boolean | null {
+    const names = git([...ONLY_LOOK, 'ls-files', '-z', '--full-name', '--', up === '' ? '.' : up], root);
+    return names === null ? null : !OUT.test(names);
   }
 
   /** Read the list again. True when it is not what it was. */
@@ -116,9 +132,13 @@ export class Changes {
     // Which repository the folder is in, and what its settings say, is asked each time: a folder in none may be in
     // one later, a repository may come to be inside another, and settings that were safe may not stay so.
     // Where the folder is in its repository: '' at its top, else ending in /.
-    const where = git([...ONLY_LOOK, 'rev-parse', '--show-prefix'], root);
-    const safe = where !== null ? this.safe(git, root) : null;
-    const prefix = safe ? where!.replace(/\r?\n$/, '') : null;
+    // And the way up from it to the top: '' there, else ../ for each folder between.
+    const where = git([...ONLY_LOOK, 'rev-parse', '--show-prefix', '--show-cdup'], root);
+    const lines = where !== null ? where.split(/\r?\n/) : [];
+    const told = lines.length === 3 && lines[2] === '';   // a folder with a line break in its name is not read
+    let safe = told ? this.safe(git, root) : null;
+    if (safe) safe = this.inside(git, root, lines[1]);
+    const prefix = safe ? lines[0] : null;
     const status = prefix !== null ? git([...ONLY_LOOK, 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=all', '--no-renames', '--', '.'], root) : null;
     this.readAt = Date.now();
     this.took = this.readAt - t0;
@@ -162,7 +182,7 @@ export class Changes {
         if (kind === 117 && !(x === 68 && y === 68)) x = y = 85;   // in conflict; taken out on both sides, it is gone
       } else continue;
       if (sub || name.length === 0 || !name.startsWith(prefix!) || name.endsWith('/')) continue;
-      if (name.startsWith('/') || name.startsWith('../') || name.includes('/../')) continue;   // a name that leads out of the folder is no file of it
+      if (OUT.test(name)) continue;   // a name that leads out of the folder is no file of it
       // Gone from the folder; new to git; or changed (a file in conflict is there, and is changed).
       const status = x === 85 ? CHANGED : y === 68 || (x === 68 && y === 46) ? GONE : x === 63 || x === 65 || y === 65 ? NEW : CHANGED;
       const was = byName.get(name);
