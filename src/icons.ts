@@ -10,6 +10,7 @@ export const ICON_SEARCH = 7;
 export const ICON_CLOSE = 8;
 export const ICON_EYE = 9;
 export const ICON_CHECK = 10;
+export const ICON_CHANGES = 11;
 
 // Shapes are described on a 16 x 16 grid as signed distances (negative inside).
 function box(u: number, v: number, x: number, y: number, w: number, h: number, r: number): number {
@@ -63,6 +64,11 @@ function shade(kind: number, u: number, v: number, k: number): number {
   }
   if (kind === ICON_CHECK) {
     return fill(Math.min(segment(u, v, 4.2, 8.4, 6.9, 11.1), segment(u, v, 6.9, 11.1, 11.9, 5.2)) - 0.85);
+  }
+  if (kind === ICON_CHANGES) {
+    // What was put in and what was taken out: a plus over a minus.
+    const plus = Math.min(segment(u, v, 8, 2.6, 8, 8.6), segment(u, v, 5, 5.6, 11, 5.6));
+    return fill(Math.min(plus, segment(u, v, 5, 12.2, 11, 12.2)) - 0.7);
   }
   if (kind === ICON_EYE) {
     // An eye: the outline where two circles overlap, and a pupil.

@@ -9,7 +9,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_BACK, CMD_CUT, CMD_FORWARD, CMD_PASTE, CMD_REDO, CMD_SAVE, CMD_UNDO, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_GO_TO_DEFINITION, CMD_GO_TO_NAME, CMD_GO_TO_SYMBOL, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_CASE, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_FIND_WORD, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_CUT, CMD_FORWARD, CMD_NEXT_CHANGE, CMD_PREVIOUS_CHANGE, CMD_TOGGLE_CHANGES, CMD_PASTE, CMD_REDO, CMD_SAVE, CMD_UNDO, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_GO_TO_DEFINITION, CMD_GO_TO_NAME, CMD_GO_TO_SYMBOL, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_CASE, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_FIND_WORD, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -166,6 +166,7 @@ let win: Window | null = null;
 let wantPick = false;
 let startW = 1, startH = 1, startScale = 1, startDark = true;
 
+let gitThere: boolean | null = null;
 const hostApp: HostApp = {
   setTitle(title) { win?.setTitle(title); },
   pickFolder() { wantPick = true; },   // after the event that asked for it is done
@@ -177,6 +178,20 @@ const hostApp: HostApp = {
       return r.status === 0 && r.stdout ? r.stdout.toString('utf8') : '';
     } catch {
       return '';
+    }
+  },
+  git(args, cwd) {
+    try {
+      // Without the developer tools /usr/bin/git only asks to install them: it is not run then.
+      if (gitThere === null) gitThere = spawnSync('/usr/bin/xcode-select', ['-p'], { timeout: 3000 }).status === 0;
+      if (!gitThere) return null;
+      // It only looks: it takes no lock that a git at work in the same folder would then find taken, and fetches
+      // nothing. git-lfs, where there is one, is in one of the last two folders.
+      const env = { HOME: homedir(), PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin', LANG: 'en_US.UTF-8', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
+      const r = spawnSync('/usr/bin/git', ['-C', cwd, ...args], { env, maxBuffer: 32 * 1024 * 1024, timeout: 2000 });   // a git that takes longer is not waited for: the window stands still meanwhile
+      return r.status === 0 && r.stdout ? r.stdout.toString('utf8') : null;
+    } catch {
+      return null;
     }
   },
   readImage(path) { return readImage(path, 4096); },
@@ -298,6 +313,7 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'command') app.command(a);
     else if (k === 'look') app.setTheme(v !== 'light');
     else if (k === 'preview') app.setPreview(v !== '0');
+    else if (k === 'poll') app.poll();
     else if (k === 'wait') { for (let i = 0; i < a; i++) tick(); }
     tick();
   }
@@ -338,11 +354,12 @@ function run(startPath: string): void {
     { title: '前往', items: [
       { title: '前往文件…', key: 'p', id: CMD_GO_TO_FILE }, { title: '前往符号…', key: 'r', id: CMD_GO_TO_SYMBOL }, { title: '前往项目中的符号…', key: 't', id: CMD_GO_TO_NAME }, { title: '前往定义', key: 'd', id: CMD_GO_TO_DEFINITION }, { title: '前往行…', key: 'l', id: CMD_GO_TO_LINE },
       null, { title: '下一个标签页', key: '}', id: CMD_NEXT_TAB }, { title: '上一个标签页', key: '{', id: CMD_PREVIOUS_TAB },
+      null, { title: '下一处改动', key: 'e', id: CMD_NEXT_CHANGE }, { title: '上一处改动', key: 'E', id: CMD_PREVIOUS_CHANGE },
       null, { title: '后退', key: '[', id: CMD_BACK }, { title: '前进', key: ']', id: CMD_FORWARD },
     ] },
     { title: '显示', items: [
       { title: '放大', key: '=', id: CMD_ZOOM_IN }, { title: '缩小', key: '-', id: CMD_ZOOM_OUT }, { title: '实际大小', key: '0', id: CMD_ZOOM_RESET },
-      null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR }, { title: '自动换行', id: CMD_TOGGLE_WRAP, checked: wrapLines }, { title: '预览 Markdown', key: 'V', id: CMD_TOGGLE_PREVIEW, checked: pages },
+      null, { title: '显示/隐藏文件树', key: 'b', id: CMD_TOGGLE_SIDEBAR }, { title: '文件树 / 改动的文件', key: 'B', id: CMD_TOGGLE_CHANGES }, { title: '自动换行', id: CMD_TOGGLE_WRAP, checked: wrapLines }, { title: '预览 Markdown', key: 'V', id: CMD_TOGGLE_PREVIEW, checked: pages },
       null, { title: '外观跟随系统', id: CMD_LOOK_AUTO, checked: look === 'auto' }, { title: '浅色', id: CMD_LOOK_LIGHT, checked: look === 'light' }, { title: '深色', id: CMD_LOOK_DARK, checked: look === 'dark' },
     ] },
   ];

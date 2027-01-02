@@ -96,4 +96,20 @@ shot edit-asks "$EDIT/sample.ts" --do click=1200,300 --do type=abc --do close
 shot light-edit "$EDIT/sample.ts" --do look=light --do click=1200,300 --do cmdkey=ArrowUp --do modkey=ArrowDown,1 --do modkey=ArrowDown,1 --do compose=zhong
 shot edit-saved "$EDIT/sample.ts" --do click=1200,300 --do cmdkey=ArrowUp --do "type=// typed " --do command=36 --do key=Enter --do command=32
 { printf '// typed 粘贴的字\n'; cat "$ROOT/scripts/sample-define.ts"; } | cmp - "$EDIT/sample.ts"
+# What differs from the last commit: a small repository with a file changed, one new and one gone.
+REPO="$ROOT/build/repo"
+rm -rf "$REPO"; mkdir -p "$REPO/src"
+cp "$ROOT/scripts/sample-define.ts" "$REPO/src/sample.ts"
+cp "$ROOT/scripts/sample-find.txt" "$REPO/notes.txt"
+printf 'to be removed\n' > "$REPO/old.txt"
+git -C "$REPO" init -q
+git -C "$REPO" add -A
+git -C "$REPO" -c user.name=shots -c user.email=shots@example.com commit -q -m first
+sed -i '' -e '2s/300/500/' -e '9,10d' "$REPO/src/sample.ts"
+printf '\nexport const added = 1;\nexport const more = 2;\n' >> "$REPO/src/sample.ts"
+printf 'export const fresh = true;\n' > "$REPO/src/fresh.ts"
+rm "$REPO/old.txt"
+shot changes "$REPO" --do poll --do command=37 --do key=ArrowDown --do key=ArrowDown --do key=ArrowDown --do key=Enter
+shot changes-tree "$REPO/src/sample.ts" --do poll --do command=38 --do command=38
+shot light-changes "$REPO" --do look=light --do poll --do command=37 --do key=ArrowDown --do key=ArrowDown --do key=ArrowDown --do key=Enter --do move=200,70
 ls -l "$OUT"
