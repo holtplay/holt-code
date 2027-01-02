@@ -20,21 +20,57 @@ export interface Mark { from: number; to: number; kind: number }
 
 const LIST_MAX = 3000;
 
-// git only looks, and runs nothing a repository names: no program that watches the files, names taken as they are
-// written (not as patterns), and for what it shows of a file no program of the repository's to turn it into text.
-// A repository inside this one has settings of its own, and is not looked into.
-const ONLY_LOOK = ['--literal-pathspecs', '-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false'];
+// git only looks, and runs nothing a repository names: no program that watches the files, none of its hooks, names
+// taken as they are written (not as patterns), and for what it shows of a file no program of the repository's to
+// turn it into text. It writes nothing either. A repository inside this one has settings of its own, and is not
+// looked into.
+const ONLY_LOOK = [
+  '--literal-pathspecs', '--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null',
+  '-c', 'diff.autoRefreshIndex=false', '-c', 'core.quotepath=false',
+];
 const PLAIN = ['--no-ext-diff', '--no-textconv', '--no-renames', '--no-color', '--no-relative', '--inter-hunk-context=0', '--ignore-submodules=all'];
-// What the repository's own settings may say of a filter, the program every changed file is passed through: only
-// what git-lfs writes there. Any other, and any setting that brings in more settings, and the folder is left alone.
+
+// The repository's own settings are read before anything is asked of it, and only settings known here to start
+// nothing are let by: with any other, the folder is left alone. A setting that names a program is known here only
+// where what is asked never comes to it (git fetches nothing: a repository that holds only part of its files, and
+// would fetch the rest, is not among these), or where it is set aside above.
+const WHOLE = new Set([
+  'branch', 'user', 'author', 'committer', 'pull', 'push', 'init', 'lfs', 'color', 'advice', 'gui', 'rebase', 'fetch', 'commit',
+  'tag', 'submodule', 'status', 'format', 'apply', 'rerere', 'gc', 'maintenance', 'pack', 'index', 'feature', 'column', 'help',
+  'http', 'credential', 'url', 'gpg', 'gitflow',
+]);
+const CORE = new Set([
+  'repositoryformatversion', 'filemode', 'bare', 'logallrefupdates', 'ignorecase', 'precomposeunicode', 'symlinks', 'autocrlf',
+  'eol', 'safecrlf', 'hookspath', 'fsmonitor', 'untrackedcache', 'quotepath', 'longpaths', 'protectntfs', 'protecthfs',
+  'sparsecheckout', 'sparsecheckoutcone', 'commentchar', 'abbrev', 'compression', 'bigfilethreshold', 'preloadindex',
+  'splitindex', 'sshcommand', 'editor', 'pager', 'whitespace', 'trustctime', 'checkstat',
+]);
+const REMOTE = new Set(['url', 'fetch', 'pushurl', 'push', 'tagopt', 'prune', 'prunetags', 'mirror', 'skipdefaultupdate', 'gh-resolved']);
+const DIFF = new Set([
+  'renames', 'algorithm', 'colormoved', 'colormovedws', 'context', 'interhunkcontext', 'relative', 'noprefix', 'mnemonicprefix',
+  'submodule', 'ignoresubmodules', 'tool', 'guitool', 'renamelimit', 'wserrorhighlight', 'statgraphwidth', 'indentheuristic',
+]);
+const MERGE = new Set(['conflictstyle', 'ff', 'tool', 'guitool', 'renamelimit', 'renames', 'log', 'autostash', 'stat']);
+const EXTENSIONS = new Set(['objectformat', 'refstorage']);
+// Of a filter, the program every changed file is passed through: only what git-lfs writes there.
 const LFS = new Set(['git-lfs clean -- %f', 'git-lfs smudge -- %f', 'git-lfs filter-process', 'true', 'false']);
 
 function trusted(settings: string): boolean {
   for (const rec of settings.split('\0')) {
+    if (rec.length === 0) continue;
     const cut = rec.indexOf('\n');
     const key = (cut < 0 ? rec : rec.slice(0, cut)).toLowerCase(), value = cut < 0 ? '' : rec.slice(cut + 1);
-    if (key.startsWith('include.') || key.startsWith('includeif.') || key === 'extensions.worktreeconfig') return false;
-    if (key.startsWith('filter.') && !LFS.has(value.trim())) return false;
+    const a = key.indexOf('.'), b = key.lastIndexOf('.');
+    if (a <= 0) return false;
+    const section = key.slice(0, a), name = key.slice(b + 1), plain = a === b;
+    if (WHOLE.has(section)) continue;
+    if (section === 'core' && plain && CORE.has(name)) continue;
+    if (section === 'remote' && !plain && REMOTE.has(name)) continue;
+    if (section === 'diff' && plain && DIFF.has(name)) continue;
+    if (section === 'merge' && plain && MERGE.has(name)) continue;
+    if (section === 'extensions' && plain && EXTENSIONS.has(name)) continue;
+    if (key.startsWith('filter.lfs.') && LFS.has(value.trim())) continue;
+    return false;
   }
   return true;
 }
@@ -47,12 +83,16 @@ export class Changes {
   /** When the list was last read (Date.now()), and how long that took. */
   readAt = 0;
   took = 0;
-  /** The repository's settings name a program of its own: git is not asked about this folder again. */
-  private left = false;
   private fails = 0;
   private sign = '';
   /** Files git no longer lists that are still in the folder: it has no lines to tell of them. */
   private apart = new Set<string>();
+
+  /** The repository's settings start nothing; null when they could not be read. Asked before each thing asked of it. */
+  private safe(git: Git, root: string): boolean | null {
+    const settings = git([...ONLY_LOOK, 'config', '--local', '--list', '-z'], root);
+    return settings === null ? null : trusted(settings);
+  }
 
   /** Read the list again. True when it is not what it was. */
   read(git: Git, root: string): boolean {
@@ -60,20 +100,16 @@ export class Changes {
     // Which repository the folder is in, and what its settings say, is asked each time: a folder in none may be in
     // one later, a repository may come to be inside another, and settings that were safe may not stay so.
     // Where the folder is in its repository: '' at its top, else ending in /.
-    let prefix: string | null = null;
-    if (!this.left) {
-      const where = git([...ONLY_LOOK, 'rev-parse', '--show-prefix'], root);
-      const settings = where !== null ? git([...ONLY_LOOK, 'config', '--local', '--list', '-z'], root) : null;
-      if (settings !== null && trusted(settings)) prefix = where!.replace(/\r?\n$/, '');
-      else if (settings !== null) this.left = true;
-    }
-    const status = prefix !== null ? git([...ONLY_LOOK, 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=all', '--', '.'], root) : null;
+    const where = git([...ONLY_LOOK, 'rev-parse', '--show-prefix'], root);
+    const safe = where !== null ? this.safe(git, root) : null;
+    const prefix = safe ? where!.replace(/\r?\n$/, '') : null;
+    const status = prefix !== null ? git([...ONLY_LOOK, 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=all', '--no-renames', '--', '.'], root) : null;
     this.readAt = Date.now();
     this.took = this.readAt - t0;
     if (status === null) {
       // One answer that fails is not the end of the repository: what is known stays until it fails again and again.
       if (this.took >= 1500) this.took = 30000;   // and a git too slow to answer is asked seldom
-      if (this.known && !this.left && ++this.fails < 3) return false;
+      if (this.known && safe !== false && ++this.fails < 3) return false;   // but settings not known here end it at once
       if (!this.known) return false;
       this.known = false;
       this.sign = '';
@@ -107,7 +143,7 @@ export class Changes {
         x = rec.charCodeAt(2);
         y = rec.charCodeAt(3);
         sub = rec.charCodeAt(5) === 83;   // a repository inside this one is not a file
-        if (kind === 117) x = y = 85;
+        if (kind === 117 && !(x === 68 && y === 68)) x = y = 85;   // in conflict; taken out on both sides, it is gone
       } else continue;
       if (sub || name.length === 0 || !name.startsWith(prefix!) || name.endsWith('/')) continue;
       // Gone from the folder; new to git; or changed (a file in conflict is there, and is changed).
@@ -124,7 +160,7 @@ export class Changes {
       byName.set(name, c);
     }
     // How many lines, for the files git knows from the last commit.
-    const counts = list.length > 0 ? git([...ONLY_LOOK, 'diff', 'HEAD', '--numstat', '-z', ...PLAIN, '--', '.'], root) : null;
+    const counts = list.length > 0 && this.safe(git, root) ? git([...ONLY_LOOK, 'diff', 'HEAD', '--numstat', '-z', ...PLAIN, '--', '.'], root) : null;
     if (counts !== null) {
       for (const rec of counts.split('\0')) {
         const a = rec.indexOf('\t'), b = rec.indexOf('\t', a + 1);
@@ -138,11 +174,11 @@ export class Changes {
     let sign = head + '\n' + prefix + '\n';
     for (const c of list) sign += `${c.rel}\t${c.status}\t${c.added}\t${c.removed}\n`;
     this.took = Date.now() - t0;
+    this.apart = apart;
     if (sign === this.sign && this.known) return false;
     this.sign = sign;
     this.known = true;
     this.list = list;
-    this.apart = apart;
     this.byPath.clear();
     for (const c of list) this.byPath.set(c.path, c);
     return true;
@@ -153,8 +189,9 @@ export class Changes {
     const c = this.byPath.get(path);
     if (!c || c.status === GONE || this.apart.has(path)) return [];
     if (c.status === NEW) return lines > 0 ? [{ from: 0, to: lines - 1, kind: NEW }] : [];
-    const diff = git([...ONLY_LOOK, 'diff', 'HEAD', '-U0', ...PLAIN, '--', c.rel], root);
     const out: Mark[] = [];
+    if (!this.safe(git, root)) return out;
+    const diff = git([...ONLY_LOOK, 'diff', 'HEAD', '-U0', ...PLAIN, '--', c.rel], root);
     if (diff === null) return out;
     for (let at = diff.indexOf('\n@@ -'); at >= 0; at = diff.indexOf('\n@@ -', at + 1)) {
       const m = /^\n@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(diff.slice(at, at + 80));

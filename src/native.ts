@@ -185,8 +185,9 @@ const hostApp: HostApp = {
       // Without the developer tools /usr/bin/git only asks to install them: it is not run then.
       if (gitThere === null) gitThere = spawnSync('/usr/bin/xcode-select', ['-p'], { timeout: 3000 }).status === 0;
       if (!gitThere) return null;
-      // It only looks: it takes no lock that a git at work in the same folder would then find taken.
-      const env = { HOME: homedir(), PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LANG: 'en_US.UTF-8', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
+      // It only looks: it takes no lock that a git at work in the same folder would then find taken, and fetches
+      // nothing. git-lfs, where there is one, is in one of the last two folders.
+      const env = { HOME: homedir(), PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin', LANG: 'en_US.UTF-8', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', GIT_NO_LAZY_FETCH: '1' };
       const r = spawnSync('/usr/bin/git', ['-C', cwd, ...args], { env, maxBuffer: 32 * 1024 * 1024, timeout: 2000 });   // a git that takes longer is not waited for: the window stands still meanwhile
       return r.status === 0 && r.stdout ? r.stdout.toString('utf8') : null;
     } catch {
