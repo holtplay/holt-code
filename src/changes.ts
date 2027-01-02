@@ -135,7 +135,7 @@ export class Changes {
     // And the way up from it to the top: '' there, else ../ for each folder between.
     const where = git([...ONLY_LOOK, 'rev-parse', '--show-prefix', '--show-cdup'], root);
     const lines = where !== null ? where.split(/\r?\n/) : [];
-    const told = lines.length === 3 && lines[2] === '';   // a folder with a line break in its name is not read
+    const told = lines.length === 3 && lines[2] === '' && /^(\.\.\/)*$/.test(lines[1]);   // a folder with a line break in its name is not read, nor one whose top is not above it
     let safe = told ? this.safe(git, root) : null;
     if (safe) safe = this.inside(git, root, lines[1]);
     const prefix = safe ? lines[0] : null;
