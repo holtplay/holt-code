@@ -50,9 +50,10 @@ const SPECS: Record<string, Spec> = {
   'Rust': spec('struct enum trait union type', 'mod impl', 'fn macro_rules'),
   'Go': spec('type', '', 'func'),
   'C / C++': spec('class struct enum union', 'namespace', '', true),
-  'Java / Kotlin': spec('class interface enum record object', '', 'fun', true),
+  'Java / Kotlin': spec('class interface enum record object typealias', '', 'fun', true),
+  'Java': spec('class interface enum record object', '', 'fun', true),   // and Scala, Groovy, Dart: there `typealias` is a name like any other
   'C#': spec('class interface enum struct record', 'namespace', '', true),
-  'Swift': spec('class struct enum protocol actor', 'extension', 'func init deinit subscript'),
+  'Swift': spec('class struct enum protocol actor typealias', 'extension', 'func init deinit subscript'),
   'Ruby': spec('class', 'module', 'def'),
   'PHP': spec('class interface trait enum', '', 'function'),
   'Shell': spec('', '', 'function'),
@@ -129,6 +130,8 @@ interface Found {
   whole?: boolean;
   /** Not a declaration, but nothing it holds is one either: a sum in a bracket over several lines. */
   unlisted?: boolean;
+  /** A row that holds nothing: a typealias. What follows it, however deep, is not its own. */
+  leaf?: boolean;
 }
 
 interface Open {
@@ -497,7 +500,10 @@ function declared(code: string[], line: number, from: number, sp: Spec, lang: La
     }
     if (sp.types.has(w) || sp.groups.has(w)) {
       const f = typeName(code, line, end, w, lang, sp.types.has(w) ? TYPE : GROUP);
-      if (f) return f;
+      if (f) {
+        if (w === 'typealias') f.leaf = true;
+        return f;
+      }
     }
     if (!keyword && !sp.calls.has(w) && !sp.types.has(w) && !sp.groups.has(w)) break;
     words++;
@@ -682,7 +688,7 @@ function declarations(lines: string[], lang: Language, sp: Spec, header: boolean
       lastCallIndent = indent;
       sided = false;
     }
-    open.push({ indent, kind: f.kind, name: f.name, inner: -1, index: out.length - 1, line: i, whole: f.whole === true });
+    if (!f.leaf) open.push({ indent, kind: f.kind, name: f.name, inner: -1, index: out.length - 1, line: i, whole: f.whole === true });
   }
   return out;
 }
@@ -839,7 +845,7 @@ export function outline(lines: string[], lang: Language, fileName = ''): Sym[] {
   if (lang.name === 'TOML' || (lang.name === 'Config' && !lower.endsWith('ignore'))) return sections(lines, lang);
   if (lang.name === 'SQL') return created(lines, lang);
   if (lang.name === 'Makefile') return targets(lines, lang);
-  const sp = SPECS[lang.name];
+  const sp = SPECS[lang.name === 'Java / Kotlin' && !/\.kts?$/.test(lower) ? 'Java' : lang.name];
   if (!sp) return [];
   return declarations(lines, lang, sp, /\.(h|hh|hpp|hxx)$/.test(lower));
 }
