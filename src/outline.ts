@@ -850,13 +850,29 @@ function jsonKeys(lines: string[], lang: Language): Sym[] {
       const c = s.charCodeAt(k);
       if (c === 123 || c === 91) held.push(c === 123);
       else if (c === 125 || c === 93) held.pop();
-      else if (c === 34) {
+      else if (c === 44) {
+        if (held.length === 1) top = -1;   // the next key of the file begins: what follows is not held by the last
+      } else if (c === 34) {
         let e = k + 1;
         while (e < s.length && s.charCodeAt(e) !== 34) e += s.charCodeAt(e) === 92 ? 2 : 1;
         if (e >= s.length) break;   // a string does not go on to the next line
         const depth = held.length;
-        if ((depth === 1 || depth === 2) && held[0] && held[depth - 1] && s.charCodeAt(skipSpace(s, e + 1)) === 58) {
-          const name = s.slice(k + 1, e);
+        let after = s.charCodeAt(skipSpace(s, e + 1));
+        if (Number.isNaN(after)) {
+          // the colon may stand at the start of the next line that has anything
+          let n = i + 1;
+          while (n < code.length && n <= i + 3 && code[n].trim().length === 0) n++;
+          if (n < code.length && n <= i + 3) after = code[n].trimStart().charCodeAt(0);
+        }
+        if ((depth === 1 || depth === 2) && held[0] && held[depth - 1] && after === 58) {
+          let name = s.slice(k + 1, e);
+          if (name.indexOf('\\') >= 0) {
+            try {
+              const read = String(JSON.parse('"' + name + '"'));
+              if (!/[\u0000-\u001f]/.test(read)) name = read;   // \u00e9 is é; a line break stays as it is written
+            } catch { /* as written */ }
+          }
+          if (depth === 1) top = -1;
           if (name.length > 0 && name.length <= 160 && (depth === 1 || top >= 0)) {
             out.push({ line: i, col: k + 1, name, depth: depth - 1, parent: depth === 1 ? -1 : top });
             if (depth === 1) top = out.length - 1;

@@ -1868,10 +1868,10 @@ export class App {
     else this.lineBack();   // nothing fits: the file is where it was
   }
 
-  /** With the whole file listed, choose the last row that starts at or above a line. */
+  /** With the whole file listed, choose the last row that starts at or above a line; of several on one line, the first. */
   private pickSymbolAt(line: number): void {
     let at = -1;
-    for (let i = 0; i < this.hits.length && this.hits[i].line <= line; i++) at = i;
+    for (let i = 0; i < this.hits.length && this.hits[i].line <= line; i++) if (at < 0 || this.hits[i].line > this.hits[at].line) at = i;
     this.hitPick = Math.max(0, at);
     this.hitScroll = Math.max(0, this.hitPick - Math.floor(PALETTE_ROWS / 2));
     this.keepHitInView();
