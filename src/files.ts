@@ -1,6 +1,6 @@
 // The folder tree and the open document. Reads the disk directly (node:fs is native under tsn).
 
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { languageFor, leavesTextOpen, tokenizeLine, type Language } from './syntax.ts';
 
@@ -145,6 +145,36 @@ const IMAGE_NAME = /\.(png|jpe?g|gif|webp|bmp|tiff?|heic|heif|ico|avif)$/i;
 
 export interface Picture { width: number; height: number; pixels: Uint8Array }
 
+/** A place in a text: a line, and a character index in it. */
+export interface Place { line: number; col: number }
+
+/** How a change came about, for taking it back together with the ones before it: typed, rubbed out backwards, or forwards. */
+export const EDIT_TYPED = 1, EDIT_BACK = 2, EDIT_FORWARD = 3;
+
+/** One change, as it is taken back and made again: at `at`, `gone` became `came`. */
+interface Change {
+  at: Place; gone: string; came: string; kind: number;
+  /** What was selected before it. */
+  selA: Place; selB: Place;
+  /** Document.version before and after. */
+  from: number; to: number;
+}
+
+const CHANGES_MAX = 2000;
+
+function isBlank(c: number): boolean {
+  return c === 32 || c === 9;
+}
+
+/** Where a text put at `at` ends. */
+function endOf(at: Place, text: string): Place {
+  const last = text.lastIndexOf('\n');
+  if (last < 0) return { line: at.line, col: at.col + text.length };
+  let lines = 0;
+  for (let k = text.indexOf('\n'); k >= 0; k = text.indexOf('\n', k + 1)) lines++;
+  return { line: at.line + lines, col: text.length - last - 1 };
+}
+
 export class Document {
   path = '';
   name = '';
@@ -157,8 +187,23 @@ export class Document {
   /** Longest line, in characters (tabs count as their width). */
   maxColumns = 0;
   bytes = 0;
-  /** stampOf() the file when it was read. */
+  /** stampOf() the file when it was read or written. */
   stamp = '';
+  /** Its bytes are not all text: written back, they would not be what they were. It is shown, and not changed. */
+  fixed = false;
+  /** A number for the text as it is now: another after every change, the old one again when the change is taken back. */
+  version = 0;
+  /** The version that is on disk. */
+  private kept = 0;
+  private versions = 0;
+  /** How its lines end on disk, whether the last one ends so too, and whether the file starts with a byte-order mark. */
+  private eol = '\n';
+  private lastEnds = false;
+  private mark = false;
+  private done: Change[] = [];
+  private undone: Change[] = [];
+  /** The next change may join the last one when it carries on from it. */
+  private run = false;
 
   private tokens: number[][] = [];
   private states: number[] = [0];
@@ -200,20 +245,166 @@ export class Document {
       return d;
     }
     let text = buf.toString('utf8');
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);   // the mark some editors start a file with is not part of its first line
+    d.fixed = text.includes('\ufffd');
+    if (text.charCodeAt(0) === 0xfeff) { text = text.slice(1); d.mark = true; }   // the mark some editors start a file with is not part of its first line
     d.lines = text.split('\n');
-    if (d.lines.length > 1 && d.lines[d.lines.length - 1] === '') d.lines.pop();
-    let max = 0;
+    if (d.lines.length > 1 && d.lines[d.lines.length - 1] === '') { d.lines.pop(); d.lastEnds = true; }
+    let max = 0, returns = 0;
     for (let i = 0; i < d.lines.length; i++) {
       let line = d.lines[i];
       if (line.charCodeAt(line.length - 1) === 13) {
         line = line.slice(0, -1);
         d.lines[i] = line;
+        returns++;
       }
       if (line.length > max) max = line.length;
     }
     d.maxColumns = max;
+    if (returns * 2 > d.lines.length) d.eol = '\r\n';
     return d;
+  }
+
+  /** There are changes that are not on disk. */
+  get dirty(): boolean {
+    return this.version !== this.kept;
+  }
+
+  /** The text from `a` to `b`. */
+  textOf(a: Place, b: Place): string {
+    const lines = this.lines;
+    if (a.line === b.line) return lines[a.line].slice(a.col, b.col);
+    const out = [lines[a.line].slice(a.col)];
+    for (let i = a.line + 1; i < b.line; i++) out.push(lines[i]);
+    out.push(lines[b.line].slice(0, b.col));
+    return out.join('\n');
+  }
+
+  /**
+   * Put `text` where the text from `a` to `b` is, and nothing more: no record of it is kept. Returns where it ends.
+   * The colours of the lines below are kept when the change leaves them as they were.
+   */
+  put(a: Place, b: Place, text: string): Place {
+    const lines = this.lines;
+    const parts = text.split('\n');
+    const n = parts.length;
+    let longest = false;
+    for (let i = a.line; i <= b.line; i++) if (lines[i].length === this.maxColumns) longest = true;
+    const end = { line: a.line + n - 1, col: parts[n - 1].length + (n === 1 ? a.col : 0) };
+    parts[0] = lines[a.line].slice(0, a.col) + parts[0];
+    parts[n - 1] += lines[b.line].slice(b.col);
+    // What was scanned of the lines below the change, to be taken up again if the scan arrives there as it did before.
+    const scanned = this.tokens.length;
+    const below = scanned > b.line ? this.tokens.slice(b.line + 1) : null;
+    const states = scanned > b.line ? this.states.slice(b.line + 1) : null;
+    if (n === 1 && a.line === b.line) lines[a.line] = parts[0];
+    else if (n < 5000) lines.splice(a.line, b.line - a.line + 1, ...parts);
+    else {
+      // Too many lines to hand over one by one.
+      const rest = lines.splice(a.line);
+      for (let i = 0; i < n; i++) lines.push(parts[i]);
+      for (let i = b.line - a.line + 1; i < rest.length; i++) lines.push(rest[i]);
+    }
+    let max = this.maxColumns;
+    if (longest) {
+      max = 0;
+      for (let i = 0; i < lines.length; i++) if (lines[i].length > max) max = lines[i].length;
+    } else {
+      for (let i = 0; i < n; i++) if (parts[i].length > max) max = parts[i].length;
+    }
+    this.maxColumns = max;
+    if (scanned > a.line) {
+      this.tokens.length = a.line;
+      this.states.length = a.line + 1;
+      if (below && states) {
+        this.tokensOf(a.line + n - 1);
+        if (this.states[a.line + n] === states[0]) {
+          for (let i = 0; i < below.length; i++) { this.tokens.push(below[i]); this.states.push(states[i + 1]); }
+        }
+      }
+    }
+    return end;
+  }
+
+  /**
+   * Change the text from `a` to `b` into `text`, as something that can be taken back. `selA` and `selB` are what was
+   * selected, to be selected again then. Returns where the new text ends.
+   */
+  change(a: Place, b: Place, text: string, selA: Place, selB: Place, kind = 0): Place {
+    if (text.includes('\r')) text = text.replace(/\r\n?/g, '\n');
+    const gone = this.textOf(a, b);
+    const end = this.put(a, b, text);
+    const from = this.version;
+    this.version = ++this.versions;
+    this.undone = [];
+    const last = this.done[this.done.length - 1];
+    const joins = this.run && last !== undefined && last.kind === kind && last.to === from && from !== this.kept;
+    if (joins && kind === EDIT_TYPED && gone === '' && last.gone === '' && !text.includes('\n')) {
+      // Typing goes on from where it was: one word with the blanks before it is taken back at a time.
+      const at = endOf(last.at, last.came);
+      const word = !(isBlank(text.charCodeAt(0)) && !isBlank(last.came.charCodeAt(last.came.length - 1)));
+      if (at.line === a.line && at.col === a.col && word) {
+        last.came += text;
+        last.to = this.version;
+        return end;
+      }
+    } else if (joins && kind === EDIT_BACK && text === '' && last.came === '' && b.line === last.at.line && b.col === last.at.col && !gone.includes('\n')) {
+      last.at = { line: a.line, col: a.col };
+      last.gone = gone + last.gone;
+      last.to = this.version;
+      return end;
+    } else if (joins && kind === EDIT_FORWARD && text === '' && last.came === '' && a.line === last.at.line && a.col === last.at.col && !gone.includes('\n')) {
+      last.gone += gone;
+      last.to = this.version;
+      return end;
+    }
+    this.done.push({ at: { line: a.line, col: a.col }, gone, came: text, kind, selA, selB, from, to: this.version });
+    if (this.done.length > CHANGES_MAX) this.done.shift();
+    this.run = kind !== 0;
+    return end;
+  }
+
+  /** The next change stands by itself when it is taken back: the caret went elsewhere. */
+  rest(): void {
+    this.run = false;
+  }
+
+  /** Take the last change back. Returns what was selected before it, or null when there is none to take back. */
+  undo(): [Place, Place] | null {
+    const c = this.done.pop();
+    if (!c) return null;
+    this.put(c.at, endOf(c.at, c.came), c.gone);
+    this.version = c.from;
+    this.undone.push(c);
+    this.run = false;
+    return [c.selA, c.selB];
+  }
+
+  /** Make the change last taken back again. Returns where its text ends, or null when there is none. */
+  redo(): Place | null {
+    const c = this.undone.pop();
+    if (!c) return null;
+    const end = this.put(c.at, endOf(c.at, c.gone), c.came);
+    this.version = c.to;
+    this.done.push(c);
+    this.run = false;
+    return end;
+  }
+
+  /** Write the text to its file, with the line ends the file had. False when it could not be written. */
+  save(): boolean {
+    if (!this.isText || this.fixed) return false;
+    const text = (this.mark ? '\ufeff' : '') + this.lines.join(this.eol) + (this.lastEnds ? this.eol : '');
+    try {
+      writeFileSync(this.path, text);   // into the file that is there: it keeps what it may do and who it belongs to
+      const st = statSync(this.path);
+      this.bytes = st.size;
+      this.stamp = `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return false;
+    }
+    this.kept = this.version;
+    this.run = false;
+    return true;
   }
 
   /** Tokens of one line as [end, kind, end, kind, ...]; earlier lines are scanned first when needed. */

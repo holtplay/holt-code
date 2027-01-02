@@ -1,7 +1,7 @@
-// Holt Code: a read-only code viewer. Every pixel in the window is laid out here and drawn by @holtjs/stage.
+// Holt Code: a code viewer with basic editing. Every pixel in the window is laid out here and drawn by @holtjs/stage.
 
 import type { Scene } from '@holtjs/stage';
-import { Document, FileTree, ProjectFiles, fold, isDirectory, isPlainFile, isWordCode, matchScore, nameScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
+import { Document, EDIT_BACK, EDIT_FORWARD, EDIT_TYPED, FileTree, ProjectFiles, fold, isDirectory, isPlainFile, isWordCode, matchScore, nameScore, parentOf, searchFile, stampOf, wordGoesOn, type Hit, type TreeNode } from './files.ts';
 import { ICON_CHECK, ICON_CHEVRON, ICON_CLOSE, ICON_EYE, ICON_FILE, ICON_FOLDER, ICON_FOLDER_OPEN, ICON_SEARCH, iconFor } from './icons.ts';
 import {
   B_BOX, B_BOX_DONE, B_CODE, B_HEAD, B_INLINE, B_LINE, B_QUOTE, B_RULE, B_STRIKE, B_UNDER, F_CODE, F_H1, K_CODE, K_DIM, K_HEAD, K_LINK, K_TOKEN,
@@ -22,6 +22,8 @@ export interface HostApp {
   setTitle(title: string): void;
   pickFolder(): void;
   copy(text: string): void;
+  /** The text that was copied last, here or elsewhere; '' when it is no text. */
+  paste(): string;
   /** Decode an image file, or null when it is not one. */
   readImage(path: string): Picture | null;
   /** 0 arrow, 1 pointing hand, 2 left-right resize, 3 text. */
@@ -49,6 +51,7 @@ export const POINTER_LEAVE = 3;
 
 export const MOD_SHIFT = 1;
 export const MOD_CTRL = 2;
+export const MOD_ALT = 4;
 export const MOD_CMD = 8;
 
 export const CMD_ZOOM_IN = 1;
@@ -75,6 +78,11 @@ export const CMD_FIND_CASE = 28;
 export const CMD_FIND_WORD = 29;
 export const CMD_GO_TO_NAME = 30;
 export const CMD_GO_TO_DEFINITION = 31;
+export const CMD_SAVE = 32;
+export const CMD_UNDO = 33;
+export const CMD_REDO = 34;
+export const CMD_CUT = 35;
+export const CMD_PASTE = 36;
 
 // The faces of a Markdown page (markdown.ts F_*), as fonts of the atlas: body, bold, italic, code, three sizes of heading.
 const FONT_MD = 5, FONT_MD_BOLD = 6, FONT_MD_ITALIC = 7, FONT_MD_H1 = 8, FONT_MD_H2 = 9, FONT_MD_H3 = 10;
@@ -190,6 +198,8 @@ const M_CLOSE = 4;
 const M_CLOSE_OTHERS = 5;
 const M_COPY = 6;
 const M_SELECT_ALL = 7;
+const M_SAVE_CLOSE = 8;
+const M_DROP_CLOSE = 9;
 
 /** Characters that take two cells in a fixed-width font: CJK, kana, hangul and the full-width forms. */
 function isWide(cp: number): boolean {
@@ -394,6 +404,12 @@ export class App {
   private hoverEye = false;
   private selA: Pos | null = null;
   private selB: Pos | null = null;
+  /** How far from the left the caret wants to be while it goes up and down through lines of other lengths; -1 for where it is. */
+  private goal = -1;
+  /** What the input method is composing in the text stands in the text itself meanwhile: where, how long, and in which file. */
+  private composeAt: Pos | null = null;
+  private composeLen = 0;
+  private composeDoc: Document | null = null;
 
   // Layout, recomputed in layout()
   private rowH = 0;
@@ -528,6 +544,8 @@ export class App {
   openPath(path: string): void {
     let clean = path;
     while (clean.length > 1 && clean.endsWith('/')) clean = clean.slice(0, -1);
+    // Another folder takes the place of this one and of its tabs: not while one of them has changes that are not saved.
+    if ((isDirectory(clean) || !this.tree.root || !clean.startsWith(this.tree.root.path + '/')) && !this.mayLeave()) return;
     this.switcher = false;
     this.menu = null;
     if (this.inPlace()) this.lineBack();
@@ -800,13 +818,25 @@ export class App {
       this.host.copy(root && m.path.startsWith(root.path + '/') ? m.path.slice(root.path.length + 1) : m.path);
     } else if (it.id === M_COPY) this.command(CMD_COPY);
     else if (it.id === M_SELECT_ALL) this.command(CMD_SELECT_ALL);
-    else if (it.id === M_CLOSE) {
+    else if (it.id === M_SAVE_CLOSE || it.id === M_DROP_CLOSE) {
+      const t = this.tabs[m.tab];
+      if (!t || t.doc.path !== m.path) return;
+      if (it.id === M_SAVE_CLOSE && !t.doc.save()) return;
+      this.closeTab(m.tab, true);
+      this.layout();
+      this.hoverTabAt(this.mx, this.my);
+    } else if (it.id === M_CLOSE) {
       this.closeTab(m.tab);
       this.layout();
       this.hoverTabAt(this.mx, this.my);
     } else if (it.id === M_CLOSE_OTHERS) {
       const keep = this.tabs[m.tab];
       if (!keep) return;
+      const changed = this.tabs.findIndex((t) => t !== keep && t.doc.dirty);
+      if (changed >= 0) {
+        this.askAbout(changed);
+        return;
+      }
       this.stash();
       this.tabs = [keep];
       this.tabAt = -1;
@@ -842,6 +872,7 @@ export class App {
 
   /** Put the shown tab's view away with it. */
   private stash(): void {
+    this.dropCompose();
     this.dropPair();   // the mark of a bracket does not outlast leaving the file
     const t = this.tabs[this.tabAt];
     if (!t) return;
@@ -863,7 +894,7 @@ export class App {
     if (t.unread) {
       t.unread = false;
       t.doc = this.read(t.doc.path);
-    } else if (stamp !== '' && stamp !== t.doc.stamp) {
+    } else if (stamp !== '' && stamp !== t.doc.stamp && !t.doc.dirty) {
       t.doc = this.read(t.doc.path);
       t.selA = t.selB = null;
       t.matchAt = -1;
@@ -875,6 +906,7 @@ export class App {
     this.selB = t.selB;
     this.pictureZoom = t.pictureZoom;
     this.markLine = -1;
+    this.goal = -1;
     this.drag = null;
     this.tabReveal = true;
     this.updateTitle();
@@ -933,7 +965,7 @@ export class App {
    * Close a tab (the shown one unless told otherwise); the one that takes its place is shown.
    * False when there was nothing to close.
    */
-  closeTab(at = this.tabAt): boolean {
+  closeTab(at = this.tabAt, anyway = false): boolean {
     if (this.menu) {
       this.closeMenu();
       return true;
@@ -944,6 +976,10 @@ export class App {
       return true;
     }
     if (at < 0 || at >= this.tabs.length) return false;
+    if (!anyway && this.tabs[at].doc.dirty) {
+      this.askAbout(at);
+      return true;
+    }
     const shown = at === this.tabAt;
     if (shown) this.stash();
     this.tabs.splice(at, 1);
@@ -1023,6 +1059,8 @@ export class App {
     if (!doc) return listed;
     const stamp = stampOf(doc.path);
     if (stamp === '' || stamp === doc.stamp) return listed;   // a file that is gone stays as it was read
+    if (doc.dirty) return listed;   // and one with changes of its own stays as it is here
+    this.dropCompose();
     const x = this.scrollX, y = this.scrollY;
     const was = this.matches[this.matchIndex];
     this.doc = this.read(doc.path);
@@ -1169,7 +1207,15 @@ export class App {
   private taking(): string {
     if (this.menu) return '';
     if (this.palette) return this.palette;
-    return !this.switcher && this.tree.root && this.doc && this.doc.isText && this.findOpen && this.focus === 'find' ? 'find' : '';
+    if (!this.switcher && this.tree.root && this.doc && this.doc.isText && this.findOpen && this.focus === 'find') return 'find';
+    return this.editing() ? 'code' : '';
+  }
+
+  /** The text of the shown file has a caret, and what is typed goes in there. */
+  private editing(): boolean {
+    const doc = this.doc;
+    return !!doc && !!this.selB && !!this.selA && this.focus === 'code' && !this.menu && !this.palette && !this.switcher && !!this.tree.root
+      && doc.isText && !doc.fixed && !this.previewing;
   }
 
   /** Where text is being taken (the caret, and which field), or null: the window turns the input method on by it. */
@@ -1189,6 +1235,22 @@ export class App {
       const c = ch.codePointAt(0)!;
       if (c >= 32 && c !== 127 && !(c >= 0xf700 && c <= 0xf8ff)) clean += ch;   // no control keys, no function keys
     }
+    if (field === 'code') {
+      this.dropCompose();
+      if (clean.length === 0) return;
+      if (done) { this.type(clean); return; }
+      // What is being composed stands in the line, where it will be, and takes the place of what is selected.
+      const sel = this.selection();
+      if (sel) this.edit(sel[0], sel[1], '');
+      const at = this.selB!;
+      this.doc!.put(at, at, clean);
+      this.composeAt = { line: at.line, col: at.col };
+      this.composeLen = clean.length;
+      this.composeDoc = this.doc;
+      this.selA = this.selB = { line: at.line, col: at.col + clean.length };
+      this.retext();
+      return;
+    }
     if (!done) {
       if (field) {
         this.compose = clean;
@@ -1198,6 +1260,254 @@ export class App {
     }
     // With no field (it closed a moment ago, and the window had not heard yet) these are plain keys, as they were pressed.
     for (const ch of clean) this.key(ch === ' ' ? 'Space' : ch, 0);
+  }
+
+  // ---- changing the text ----------------------------------------------------------------------------------------
+
+  /** Take what the input method was composing out of the text again. */
+  private dropCompose(): void {
+    const at = this.composeAt, doc = this.composeDoc;
+    this.composeAt = null;
+    this.composeDoc = null;
+    if (!at || !doc) return;
+    doc.put(at, { line: at.line, col: at.col + this.composeLen }, '');
+    if (doc !== this.doc) return;
+    this.selA = this.selB = { line: at.line, col: at.col };
+    this.retext();
+  }
+
+  /** The text changed: its rows, the matches of find and the marks that go by line are brought up to date with it. */
+  private retext(): void {
+    const doc = this.doc;
+    if (!doc) return;
+    const t = this.tabs[this.tabAt];
+    if (t && doc.dirty) t.kept = true;   // a file with changes is not one that the next file looked at replaces
+    this.markLine = -1;
+    this.dropPair();
+    this.goal = -1;
+    this.map.doc = null;
+    this.pageOf = null;   // the page, when the file is next shown as one, is set from the text as it is now
+    if (this.findOpen) {
+      const was = this.matches[this.matchIndex];
+      this.search(false);
+      if (was) {
+        const at = this.matches.findIndex((m) => m.line > was.line || (m.line === was.line && m.col >= was.col));
+        this.matchIndex = at >= 0 ? at : this.matches.length - 1;
+      }
+    }
+    this.layout();
+    this.showCaret();
+  }
+
+  /** Change the text from `a` to `b` into `text`; the caret then stands after it. */
+  private edit(a: Pos, b: Pos, text: string, kind = 0): void {
+    const end = this.doc!.change(a, b, text, this.selA ?? a, this.selB ?? a, kind);
+    this.selA = this.selB = end;
+    this.retext();
+  }
+
+  /** Put text where the caret is, in place of what is selected. */
+  private type(text: string, kind = EDIT_TYPED): void {
+    const sel = this.selection();
+    const at = this.selB!;
+    if (sel) this.edit(sel[0], sel[1], text, kind);
+    else this.edit(at, at, text, kind);
+  }
+
+  /** Bring the caret into view. */
+  private showCaret(): void {
+    const p = this.selB, doc = this.doc;
+    if (!p || !doc || !doc.isText || this.previewing || p.line >= doc.lines.length) return;
+    this.layout();
+    const rows = this.map.rowsIn(p.line), r = rowOfCol(rows, p.col);
+    const y = (this.map.firstRow(p.line) + r) * this.lineH;
+    const vh = this.codeViewH();
+    if (y < this.scrollY) this.scrollY = y;
+    else if (y + this.lineH > this.scrollY + vh) this.scrollY = y + this.lineH - vh;
+    if (!this.map.cols) {
+      const x = this.xInRow(doc.lines[p.line], rows, r, p.col);
+      const vw = this.codeViewW() - this.px(4) - this.scrollbar;
+      if (x < this.scrollX + this.cell * 2) this.scrollX = x - this.cell * 8;
+      else if (x > this.scrollX + vw - this.cell * 2) this.scrollX = x - vw + this.cell * 8;
+    }
+    this.clampScroll();
+  }
+
+  /** Move the caret; with `extend` what is between where it was first and where it is now is selected. */
+  private caretTo(p: Pos, extend: boolean, keepGoal = false): void {
+    this.dropCompose();
+    this.selB = p;
+    if (!extend) this.selA = p;
+    if (!keepGoal) this.goal = -1;
+    this.doc!.rest();
+    this.dropPair();
+    this.showCaret();
+  }
+
+  /** The place one character before (-1) or after (1) a place, or with `word` one word. */
+  private beside(p: Pos, dir: number, word: boolean): Pos {
+    const lines = this.doc!.lines;
+    const text = lines[p.line], n = text.length;
+    let col = p.col;
+    if (dir < 0) {
+      if (col === 0) return p.line > 0 ? { line: p.line - 1, col: lines[p.line - 1].length } : p;
+      if (word) {
+        while (col > 0 && !isWordCode(text.charCodeAt(col - 1))) col--;
+        while (col > 0 && isWordCode(text.charCodeAt(col - 1))) col--;
+      } else {
+        col--;
+        const c = text.charCodeAt(col);
+        if (col > 0 && c >= 0xdc00 && c < 0xe000) col--;   // both halves of a character past the first plane
+      }
+    } else {
+      if (col >= n) return p.line + 1 < lines.length ? { line: p.line + 1, col: 0 } : p;
+      if (word) {
+        while (col < n && !isWordCode(text.charCodeAt(col))) col++;
+        while (col < n && isWordCode(text.charCodeAt(col))) col++;
+      } else {
+        const c = text.charCodeAt(col);
+        col += c >= 0xd800 && c < 0xdc00 && col + 1 < n ? 2 : 1;
+      }
+    }
+    return { line: p.line, col };
+  }
+
+  /** The place a row above (-1) or below (1) a place, as near as that row comes to where the caret wants to be. */
+  private rowBeside(p: Pos, dir: number): Pos {
+    const doc = this.doc!, map = this.map;
+    const rows = map.rowsIn(p.line), r = rowOfCol(rows, p.col);
+    if (this.goal < 0) this.goal = this.xInRow(doc.lines[p.line], rows, r, p.col);
+    const row = map.firstRow(p.line) + r + dir;
+    if (row < 0) return { line: 0, col: 0 };
+    if (row >= map.rows) return { line: doc.lines.length - 1, col: doc.lines[doc.lines.length - 1].length };
+    const line = map.lineAt(row);
+    return { line, col: this.xToCol(doc.lines[line], map.rowsIn(line), row - map.firstRow(line), this.goal) };
+  }
+
+  /** What one press of Tab puts in: a tab in a file that is indented with tabs, else as many spaces as its least indentation. */
+  private indentUnit(): string {
+    const lines = this.doc!.lines;
+    let least = 0;
+    for (let i = 0; i < lines.length && i < 2000; i++) {
+      const line = lines[i], c = line.charCodeAt(0);
+      if (c === 9) return '\t';
+      if (c !== 32) continue;
+      let k = 0;
+      while (line.charCodeAt(k) === 32) k++;
+      if (k >= 2 && k < line.length && (least === 0 || k < least)) least = k;
+    }
+    return least > 0 && least <= 8 ? ' '.repeat(least) : '  ';
+  }
+
+  /** A key while the text has the caret. False when the key is not one that moves the caret or changes the text. */
+  private editKey(name: string, mods: number): boolean {
+    const doc = this.doc!, at = this.selB!;
+    const shift = (mods & MOD_SHIFT) !== 0, alt = (mods & MOD_ALT) !== 0, cmd = (mods & MOD_CMD) !== 0;
+    const sel = this.selection();
+    const line = doc.lines[at.line];
+    const last = doc.lines.length - 1;
+    if (name === 'ArrowLeft' || name === 'ArrowRight') {
+      const dir = name === 'ArrowLeft' ? -1 : 1;
+      if (cmd) {
+        // To the end of the line; to where its text starts, and from there to its very start.
+        let k = 0;
+        while (k < line.length && (line.charCodeAt(k) === 32 || line.charCodeAt(k) === 9)) k++;
+        this.caretTo({ line: at.line, col: dir > 0 ? line.length : at.col === k ? 0 : k }, shift);
+      } else if (sel && !shift && !alt) this.caretTo(dir < 0 ? sel[0] : sel[1], false);
+      else this.caretTo(this.beside(at, dir, alt), shift);
+    } else if (name === 'ArrowUp' || name === 'ArrowDown') {
+      const dir = name === 'ArrowUp' ? -1 : 1;
+      if (cmd) this.caretTo(dir < 0 ? { line: 0, col: 0 } : { line: last, col: doc.lines[last].length }, shift);
+      else this.caretTo(this.rowBeside(at, dir), shift, true);
+    } else if (name === 'Backspace' || name === 'Delete') {
+      const back = name === 'Backspace';
+      this.dropCompose();
+      if (sel) this.edit(sel[0], sel[1], '');
+      else {
+        const to = cmd ? { line: at.line, col: back ? 0 : line.length } : this.beside(at, back ? -1 : 1, alt);
+        if (to.line === at.line && to.col === at.col) return true;
+        const kind = alt || cmd ? 0 : back ? EDIT_BACK : EDIT_FORWARD;
+        if (back) this.edit(to, at, '', kind);
+        else this.edit(at, to, '', kind);
+      }
+    } else if (name === 'Enter') {
+      if (cmd) return false;
+      // The new line starts as far in as the one it comes from.
+      const from = sel ? sel[0] : at;
+      const text = doc.lines[from.line];
+      let k = 0;
+      while (k < from.col && (text.charCodeAt(k) === 32 || text.charCodeAt(k) === 9)) k++;
+      this.type('\n' + text.slice(0, k), 0);
+    } else if (name === 'Tab') {
+      if (cmd || alt || shift) return false;
+      this.type(this.indentUnit(), 0);
+    } else {
+      const ch = name === 'Space' ? ' ' : name;
+      const c = ch.charCodeAt(0);
+      if (cmd || [...ch].length !== 1 || c < 32 || c === 127) return false;
+      this.type(ch);
+    }
+    return true;
+  }
+
+  /** Save, take back, make again, cut and paste. */
+  private editCommand(id: number): void {
+    const doc = this.doc;
+    if (!doc || !doc.isText || doc.fixed || this.previewing || this.focus === 'find') return;
+    this.dropCompose();
+    if (id === CMD_SAVE) {
+      if (doc.dirty) doc.save();
+      return;
+    }
+    if (id === CMD_UNDO) {
+      const was = doc.undo();
+      if (!was) return;
+      this.selA = was[0];
+      this.selB = was[1];
+    } else if (id === CMD_REDO) {
+      const end = doc.redo();
+      if (!end) return;
+      this.selA = this.selB = end;
+    }
+    if (id === CMD_UNDO || id === CMD_REDO) {
+      this.focus = 'code';
+      this.retext();
+      return;
+    }
+    if (!this.editing()) return;
+    const sel = this.selection();
+    if (id === CMD_CUT && sel) {
+      this.host.copy(doc.textOf(sel[0], sel[1]));
+      this.edit(sel[0], sel[1], '');
+    } else if (id === CMD_PASTE) {
+      const clip = this.host.paste();
+      if (clip.length > 0) this.type(clip, 0);
+    }
+  }
+
+  /**
+   * Whether the tabs may all go (the window closes, another project opens): not while one has changes that are
+   * not saved. That one is then shown, with the choice of what to do with them.
+   */
+  mayLeave(): boolean {
+    const at = this.tabs.findIndex((t) => t.doc.dirty);
+    if (at < 0) return true;
+    this.askAbout(at);
+    return false;
+  }
+
+  /** Show a tab whose changes are not saved, and under it the choice: save them, or let them go. */
+  private askAbout(at: number): void {
+    this.closePalette();
+    this.closeSwitcher();
+    if (at !== this.tabAt) this.switchTab(at);
+    this.layout();
+    const b = this.tabBoxes()[at];
+    const t = this.tabs[at];
+    if (!b || !t) return;
+    this.menu = { x: Math.max(b.x, this.codeX), y: this.tabH, items: [{ label: '保存', id: M_SAVE_CLOSE }, { label: '不保存', id: M_DROP_CLOSE }], path: t.doc.path, tab: at };
+    this.menuPick = 0;
+    this.host.setCursor(0);
   }
 
   /** The button that turns a Markdown file into a page and back: at the right of the bar, left of the find field. */
@@ -1364,7 +1674,7 @@ export class App {
     }
     const doc = this.doc!;
     const width = this.pageW();
-    const key = `${width} ${this.atlas.fonts[FONT_MD].px} ${this.atlas.fonts[FONT_CODE].px}`;
+    const key = `${width} ${this.atlas.fonts[FONT_MD].px} ${this.atlas.fonts[FONT_CODE].px} ${doc.version}`;
     if (this.page && this.pageOf === doc && this.pageKey === key) return;
     const top = this.page && this.pageOf === doc ? lineOfY(this.page, this.scrollY) : -1;
     // What is selected is kept, by where it is in its block, when the page is the same file set anew.
@@ -1599,6 +1909,7 @@ export class App {
     this.pagePictures.begin();
     this.frames++;
     if (this.compose && this.taking() !== this.composeIn) this.compose = '';
+    if (this.composeAt && this.taking() !== 'code') this.dropCompose();
 
     if (!this.tree.root) this.drawWelcome();
     else {
@@ -2754,14 +3065,19 @@ export class App {
     const ix = b.x + this.px(12);
     if (ix >= x0) B.icon(look.icon, ix, Math.round((H - icon) / 2), tone(look.color), on || hot ? 1 : 0.7);
     const c = this.closeBox(b);
-    const closing = on || hot;
+    const changed = t.doc.dirty;
+    const closing = on || hot || changed;
     // A tab that is not kept has its name set back, as it is about to be replaced.
     const color = on ? (t.kept ? C.bright : C.hover) : t.kept ? C.dim : C.faint;
     const tx = ix + icon + this.px(8);
     if (tx >= x0) B.text(FONT_UI, t.doc.name, tx, ty, color, 1, closing ? c.x - this.px(4) : right - this.px(8), true);   // a name that fits its tab ends just short of the mark that closes it
     if (closing && c.x >= x0) {
       if (hot && this.hoverClose) B.rect(c.x, c.y, c.w, c.h, C.hover, 0.16, this.px(5));
-      B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
+      if (changed && !(hot && this.hoverClose)) {
+        // Changes that are not saved: a dot where the mark that closes the tab is, until the pointer is on it.
+        const r = this.px(4);
+        B.rect(c.x + Math.round(c.w / 2) - r, c.y + Math.round(c.h / 2) - r, r * 2, r * 2, on ? C.bright : C.dim, 1, r);
+      } else B.icon(ICON_CLOSE, c.x + Math.round((c.w - icon) / 2), c.y + Math.round((c.h - icon) / 2), hot && this.hoverClose ? C.bright : C.dim);
     }
   }
 
@@ -3009,6 +3325,13 @@ export class App {
         mi = lo;
       }
       const qn = this.findQuery.length;
+      // The caret, while the text takes what is typed; where it is drawn is where the input method shows its choices.
+      const caret = this.editing() ? this.selB : null;
+      const composing = this.composeAt && this.composeDoc === doc ? this.composeAt : null;
+      if (caret) {
+        this.caret = null;
+        this.caretIn = 'code';
+      }
       // The word that is selected is marked wherever else it stands in view.
       const echo = this.drag === 'select' ? '' : this.wordSelected(sel);
       // The pressed bracket and its partner, for as long as nothing else has been selected since.
@@ -3079,6 +3402,16 @@ export class App {
           const a = i === sel[0].line ? sel[0].col : 0;
           const last = i === sel[1].line;
           this.band(line, rows, a, last ? sel[1].col : line.length, !last, r0, r1, y0, originX, 0, C.selection, 0.85, 0);
+        }
+        if (composing && i === composing.line) this.band(line, rows, composing.col, composing.col + this.composeLen, false, r0, r1, y0, originX, 1, C.hover, 0.22, this.px(3));
+        if (caret && i === caret.line) {
+          const r = rowOfCol(rows, caret.col);
+          if (r >= r0 && r < r1) {
+            const cx = Math.round(originX + this.xInRow(line, rows, r, caret.col));
+            const cw = Math.max(2, this.px(2)), inset = this.px(2);
+            L.rect(cx - (cw >> 1), y0 + r * lineH + inset, cw, lineH - inset * 2, C.bright);
+            this.caret = { x: cx, y: y0 + r * lineH, w: cw, h: lineH };
+          }
         }
 
         // Line number, right aligned, beside the line's first row.
@@ -3462,9 +3795,12 @@ export class App {
       return;
     }
     if (this.inCode(x, y)) {
+      this.dropCompose();
       this.focus = 'code';
       this.markLine = -1;
+      this.goal = -1;
       const doc = this.doc!;
+      doc.rest();
       const p = this.posAt(x, y);
       const on = this.posAt(x, y, true).col;   // the character under the pointer, which is what a press is on
       this.dropPair();
@@ -3614,6 +3950,10 @@ export class App {
         this.switchTab(name === '9' ? this.tabs.length - 1 : Number(name) - 1);
         return;
       }
+      if (this.editing()) {
+        if (name.startsWith('Arrow') || name === 'Backspace' || name === 'Delete') this.editKey(name, mods);
+        return;
+      }
       if (this.doc && this.focus !== 'tree' && !this.palette && !this.switcher) {
         if (name === 'ArrowUp') this.scrollY = 0;
         else if (name === 'ArrowDown') this.scrollY = this.codeContentH();
@@ -3673,6 +4013,7 @@ export class App {
       return;
     }
     if (!this.doc) return;
+    if (this.editing() && this.editKey(name, mods)) return;
     const page = this.codeViewH() - this.lineH * 2;
     if (name === 'ArrowDown') this.scrollY += this.lineH * 3;
     else if (name === 'ArrowUp') this.scrollY -= this.lineH * 3;
@@ -3686,7 +4027,7 @@ export class App {
     else if (name === 'Escape') {
       if (this.markLine >= 0) this.markLine = -1;
       else if (this.findOpen && this.doc.isText) this.closeFind();
-      else { this.selA = this.selB = null; this.dropPageSelection(); }
+      else { this.dropCompose(); this.selA = this.selB = null; this.dropPageSelection(); }
     }
     this.clampScroll();
   }
@@ -3694,6 +4035,16 @@ export class App {
   command(id: number): void {
     this.dropTab();
     this.closeMenu();
+    if (id === CMD_PASTE) {
+      // Into the field that takes text, when one does: as much as is on one line.
+      const field = this.taking();
+      if (field && field !== 'code') {
+        const clip = this.host.paste();
+        const cut = clip.search(/[\r\n]/);
+        this.text(cut < 0 ? clip : clip.slice(0, cut), true);
+        return;
+      }
+    }
     if (id === CMD_SWITCH_PROJECT) {
       if (this.switcher) this.closeSwitcher();
       else if (this.tree.root) { this.openSwitcher(); this.pick = 0; }
@@ -3733,6 +4084,10 @@ export class App {
       this.stepTab(id === CMD_NEXT_TAB ? 1 : -1);
       return;
     }
+    if (id === CMD_SAVE || id === CMD_UNDO || id === CMD_REDO || id === CMD_CUT || id === CMD_PASTE) {
+      this.editCommand(id);
+      return;
+    }
     if (id === CMD_BACK || id === CMD_FORWARD) {
       this.travel(id === CMD_BACK ? -1 : 1);
       return;
@@ -3765,6 +4120,7 @@ export class App {
       }
     } else if (id === CMD_SELECT_ALL && this.doc && this.doc.isText && !this.previewing) {
       const lines = this.doc.lines;
+      this.dropCompose();
       this.selA = { line: 0, col: 0 };
       this.selB = { line: lines.length - 1, col: lines[lines.length - 1].length };
     } else if (id === CMD_TOGGLE_SIDEBAR) {

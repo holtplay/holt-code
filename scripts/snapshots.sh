@@ -85,4 +85,15 @@ shot light-page "$ROOT/scripts/sample.md" --do look=light --do preview=1
 shot light-page-end "$ROOT/scripts/sample.md" --do look=light --do preview=1 --do click=2200,1400 --do key=End
 shot page-select "$ROOT/scripts/sample.md" --do preview=1 --do down=1100,338 --do move=900,1002
 shot light-page-select "$ROOT/scripts/sample.md" --do look=light --do preview=1 --do click=2200,1400 --do key=End --do down=760,372 --do move=1300,1150
+# Changing a file: a copy is typed into, pasted into and saved, and what is on disk is compared.
+EDIT="$ROOT/build/edit"
+rm -rf "$EDIT"; mkdir -p "$EDIT"
+cp "$ROOT/scripts/sample-define.ts" "$EDIT/sample.ts"
+printf '粘贴的字' | pbcopy
+shot edit "$EDIT/sample.ts" --do click=1200,300 --do cmdkey=ArrowUp --do "type=// typed " --do command=36 --do key=Enter --do type=abc
+cmp "$EDIT/sample.ts" "$ROOT/scripts/sample-define.ts"   # not saved: the file is as it was
+shot edit-asks "$EDIT/sample.ts" --do click=1200,300 --do type=abc --do close
+shot light-edit "$EDIT/sample.ts" --do look=light --do click=1200,300 --do cmdkey=ArrowUp --do modkey=ArrowDown,1 --do modkey=ArrowDown,1 --do compose=zhong
+shot edit-saved "$EDIT/sample.ts" --do click=1200,300 --do cmdkey=ArrowUp --do "type=// typed " --do command=36 --do key=Enter --do command=32
+{ printf '// typed 粘贴的字\n'; cat "$ROOT/scripts/sample-define.ts"; } | cmp - "$EDIT/sample.ts"
 ls -l "$OUT"

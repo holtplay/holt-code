@@ -5,11 +5,11 @@ import '@holtjs/stage/webgpu';
 import { open as openGpu, readPixels, resize as resizeGpu } from 'tsn:gpu';
 import { copyText, createWindow, pickPath, readImage, type Menu, type Window, type WindowEvent } from 'tsn:window';
 import { rasterize, setFont, type FontKind, type FontMetrics, type Glyph } from 'tsn:text';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { App, CMD_BACK, CMD_FORWARD, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_GO_TO_DEFINITION, CMD_GO_TO_NAME, CMD_GO_TO_SYMBOL, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_CASE, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_FIND_WORD, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
+import { App, CMD_BACK, CMD_CUT, CMD_FORWARD, CMD_PASTE, CMD_REDO, CMD_SAVE, CMD_UNDO, CMD_GO_TO_FILE, CMD_GO_TO_LINE, CMD_GO_TO_DEFINITION, CMD_GO_TO_NAME, CMD_GO_TO_SYMBOL, CMD_NEXT_TAB, CMD_PREVIOUS_TAB, CMD_SEARCH, CMD_COPY, CMD_FIND, CMD_FIND_CASE, CMD_FIND_NEXT, CMD_FIND_PREVIOUS, CMD_FIND_WORD, CMD_SELECT_ALL, CMD_SWITCH_PROJECT, CMD_TOGGLE_PREVIEW, CMD_TOGGLE_SIDEBAR, CMD_TOGGLE_WRAP, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET, type HostApp } from './app.ts';
 import { createStubCanvas } from './dom.ts';
 import { GlyphAtlas, type HostText } from './paint.ts';
 
@@ -170,6 +170,15 @@ const hostApp: HostApp = {
   setTitle(title) { win?.setTitle(title); },
   pickFolder() { wantPick = true; },   // after the event that asked for it is done
   copy(text) { copyText(text); },
+  paste() {
+    try {
+      // The system's own tool for it; told to answer in UTF-8, which it does not do by itself in a program started from the Finder.
+      const r = spawnSync('/usr/bin/pbpaste', [], { env: { LANG: 'en_US.UTF-8', LC_CTYPE: 'en_US.UTF-8' }, maxBuffer: 64 * 1024 * 1024 });
+      return r.status === 0 && r.stdout ? r.stdout.toString('utf8') : '';
+    } catch {
+      return '';
+    }
+  },
   readImage(path) { return readImage(path, 4096); },
   setCursor(kind) { win?.setCursor(CURSORS[kind] ?? 'default'); },
   openLink(url) {
@@ -279,6 +288,7 @@ function snapshot(out: string, width: number, height: number, scale: number, ste
     else if (k === 'up') app.pointer(2, a, b, 0, 1, 0);
     else if (k === 'wheel') app.wheel(width * 0.7, height * 0.5, a, b);
     else if (k === 'key') app.key(v, 0);
+    else if (k === 'modkey') { const cut = v.lastIndexOf(','); app.key(v.slice(0, cut), Number(v.slice(cut + 1))); }
     else if (k === 'cmdkey') app.key(v, 8);
     else if (k === 'close') app.closeTab();
     else if (k === 'type') { for (const ch of v) app.key(ch === ' ' ? 'Space' : ch, 0); }
@@ -318,8 +328,9 @@ function run(startPath: string): void {
   readChoices();
   const menus = (): Menu[] => [
     { title: 'Holt Code', items: [] },
-    { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '关闭标签页', key: 'w', id: CMD_CLOSE }, { title: '关闭窗口', key: 'W', id: CMD_CLOSE_WINDOW }] },
-    { title: '编辑', items: [{ title: '拷贝', key: 'c', id: CMD_COPY }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
+    { title: '文件', items: [{ title: '新建窗口', key: 'n', id: CMD_NEW_WINDOW }, { title: '打开…', key: 'o', id: CMD_OPEN }, { title: '切换项目…', key: 'O', id: CMD_SWITCH_PROJECT }, null, { title: '保存', key: 's', id: CMD_SAVE }, null, { title: '关闭标签页', key: 'w', id: CMD_CLOSE }, { title: '关闭窗口', key: 'W', id: CMD_CLOSE_WINDOW }] },
+    { title: '编辑', items: [{ title: '撤销', key: 'z', id: CMD_UNDO }, { title: '重做', key: 'Z', id: CMD_REDO },
+      null, { title: '剪切', key: 'x', id: CMD_CUT }, { title: '拷贝', key: 'c', id: CMD_COPY }, { title: '粘贴', key: 'v', id: CMD_PASTE }, { title: '全选', key: 'a', id: CMD_SELECT_ALL },
       null, { title: '查找…', key: 'f', id: CMD_FIND }, { title: '查找下一个', key: 'g', id: CMD_FIND_NEXT }, { title: '查找上一个', key: 'G', id: CMD_FIND_PREVIOUS },
       { title: '区分大小写', id: CMD_FIND_CASE, checked: (findChoices & 1) !== 0 }, { title: '全字匹配', id: CMD_FIND_WORD, checked: (findChoices & 2) !== 0 },
       null, { title: '在项目中查找…', key: 'F', id: CMD_SEARCH },
@@ -381,7 +392,9 @@ function run(startPath: string): void {
     else if (e.type === 'compose') app.text(e.text, false);
     else if (e.type === 'menu') {
       if (e.id === CMD_OPEN) wantPick = true;
-      else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) { saveSession(true); w.close(); process.exit(0); }   // with no tab left, Cmd+W closes the window
+      else if (e.id === CMD_CLOSE_WINDOW || (e.id === CMD_CLOSE && !app.closeTab())) {   // with no tab left, Cmd+W closes the window
+        if (app.mayLeave()) { saveSession(true); w.close(); process.exit(0); }
+      }
       else if (e.id === CMD_NEW_WINDOW) openNewWindow();
       else if (e.id === CMD_LOOK_AUTO || e.id === CMD_LOOK_LIGHT || e.id === CMD_LOOK_DARK) {
         look = e.id === CMD_LOOK_LIGHT ? 'light' : e.id === CMD_LOOK_DARK ? 'dark' : 'auto';
@@ -405,7 +418,9 @@ function run(startPath: string): void {
     } else if (e.type === 'appearance') app.setTheme(w.dark);   // as it is now: the event may be older than a choice made since
     else if (e.type === 'drop') app.setDropping(e.over);
     else if (e.type === 'open') { app.setDropping(false); openPath(e.path); }
-    else if (e.type === 'close') { saveSession(true); w.close(); process.exit(0); }
+    else if (e.type === 'close') {
+      if (app.mayLeave()) { saveSession(true); w.close(); process.exit(0); }
+    }
     if (wantPick) {
       wantPick = false;
       const p = pickPath();
